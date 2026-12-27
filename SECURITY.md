@@ -10,7 +10,7 @@ Passwords are stored encrypted on the device and never on the PC. Malware on the
 | --- | --- |
 | Malware tries to read stored passwords | No command returns them. Setup is a separate USB mode that does not exist until you open it. |
 | Malware tries to change settings | Setup needs BOOT and an enrolled finger. Each save needs another press of BOOT. |
-| Someone finds the device and touches it | Unknown fingers type nothing. Five failures lock it for 30 seconds, then longer. |
+| Someone finds the device and touches it | Unknown fingers type nothing. Five failures lock it for 30 seconds, then longer. Unplugging resets that wait, so it slows guessing down but does not stop it. |
 | Someone tries to open setup on a found device | It needs an enrolled finger. Erasing is possible, reading is not. |
 | Someone copies the flash chip | The vault is encrypted. Half of the key material is a random secret inside the sensor. |
 | Someone swaps the sensor for one with their own finger | The vault does not open without the original sensor's secret. |

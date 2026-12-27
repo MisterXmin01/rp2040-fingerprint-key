@@ -90,6 +90,14 @@ class Board {
     this.ns = 0;
     this.usbReset = false; this.pull = false; this.ep0 = []; this.in = {}; this.armed = {}; this.outQ = {};
     const usb = this.usb = this.mcu.usbCtrl;
+    // The emulator sends the second half of a double buffer first. The chip
+    // starts with buffer 0.
+    const update = usb.DPRAMUpdated.bind(usb);
+    usb.DPRAMUpdated = (offset, value) => {
+      const q = usb.endpointWriteAlarms[(offset - 0x80) >> 3]?.buffers, n = q?.length;
+      update(offset, value);
+      if (q && q.length === n + 2) q.push(...q.splice(n, 2).reverse());
+    };
     usb.onUSBEnabled = () => {};
     usb.onResetReceived = () => { this.usbReset = true; };
     usb.onEndpointWrite = (ep, b) => { if (ep === 0) { this.ep0.push(Uint8Array.from(b)); } else (this.in[ep] ||= []).push(Uint8Array.from(b)); };
@@ -247,12 +255,15 @@ function mainScenario() {
     b.run(1500, () => b.in[2].length && hex(b.in[2].at(-1).subarray(0, 4)) === "55534253");
     return b.in[2];
   };
-  let same = true;
+  let same = true, detail = "";
   for (let lba = 0; lba < 64; lba += 8) {
     const r = scsi([0x28, 0, 0, 0, 0, lba, 0, 0, 8, 0], 4096, 0x80);
-    same &&= Buffer.concat(r.slice(0, -1)).equals(disk.subarray(lba * 512, lba * 512 + 4096)) && r.at(-1)[12] === 0;
+    const got = Buffer.concat(r.slice(0, -1)), want = disk.subarray(lba * 512, lba * 512 + 4096);
+    if (got.equals(want) && r.at(-1)?.[12] === 0) continue;
+    same = false;
+    detail ||= `sector ${lba}: ${got.length} bytes, first difference at ${got.findIndex((x, i) => x !== want[i])}, status ${r.at(-1)?.[12]}`;
   }
-  check("the drive serves the setup page byte for byte", same);
+  check("the drive serves the setup page byte for byte", same, detail);
   b.call(0x41);
   check("returns to being a keyboard", b.enumerate() && b.pid === 1);
   check("the enrolled finger types the exact password", (sensor.t[0] === 501) && b.touch(501) === TYPED, b.in[1]?.map(hex).join(" "));
