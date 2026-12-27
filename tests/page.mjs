@@ -10,7 +10,7 @@ import {createInterface} from "node:readline";
 const [chrome, device, page, shots] = process.argv.slice(2);
 const port = 9400 + process.pid % 500, profile = mkdtempSync(join(tmpdir(), "fkpage-"));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const flags = ["--headless=new", `--remote-debugging-port=${port}`, "--no-first-run", "--lang=de-DE", "--window-size=900,1250", `--user-data-dir=${profile}`];
+const flags = ["--headless=new", `--remote-debugging-port=${port}`, "--no-first-run", "--lang=de-DE", "--accept-lang=de-DE,de", "--window-size=900,1250", `--user-data-dir=${profile}`];
 if (process.env.CI) flags.push("--no-sandbox");
 const browser = spawn(chrome, [...flags, "about:blank"], {stdio: "ignore"});
 const dev = spawn(resolve(device), {stdio: ["pipe", "pipe", "inherit"]});

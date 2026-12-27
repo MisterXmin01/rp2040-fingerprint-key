@@ -66,10 +66,19 @@ class Board {
     if (flash) this.mcu.flash.set(flash);
     const u = readFileSync(uf2Path);  // flashing keeps sectors the file does not contain
     for (let i = 0; i < u.length; i += 512) this.mcu.flash.set(u.subarray(i + 32, i + 32 + u.readUInt32LE(i + 16)), u.readUInt32LE(i + 12) - 0x10000000);
+    this.mcu.logger = {debug() {}, info() {}, warn() {}, error(c, m) { throw new Error(`[${c}] ${m}`); }};
+    this.rosc = rosc;
     const plain = this.mcu.peripherals[0x40060];
     const read = plain.readUint32.bind(plain);
-    plain.readUint32 = o => o === 0x1c ? rosc() : read(o);
-    console.log = (l => (...a) => { if (!/Unimplemented/.test(a[0])) l(...a); })(console.log);
+    plain.readUint32 = o => o === 0x1c ? this.rosc() : read(o);
+    // The emulator leaves out the flash pins. These are the reset values from the
+    // RP2040 datasheet, and a chip-select line that shows the BOOT button only
+    // while the firmware has let go of it.
+    [0x56, 0x5a, 0x52, 0x52, 0x52, 0x52].forEach((v, i) => { this.mcu.qspi[i].padValue = v; });
+    const ioq = this.mcu.peripherals[0x40018], ctrl = {};
+    ioq.readUint32 = o => ctrl[o] ?? 0;
+    ioq.writeUint32 = (o, v) => { ctrl[o] = v; if (o === 0x0c) this.chipSelect(); };
+    this.chipSelect = () => this.mcu.qspi[1].setInputValue((ctrl[0x0c] >> 12 & 3) === 2 ? !this.pressed : true);
     this.hooks = new Map();
     for (const f of ["IF", "EX", "FC", "CX"]) this.hooks.set(romFunc(f), () => {});
     this.hooks.set(romFunc("RE"), r => { this.erases = (this.erases || 0) + 1; this.mcu.flash.fill(0xFF, r[0], r[0] + r[1]); });
@@ -77,7 +86,7 @@ class Board {
     this.out = [];
     this.nextByte = 0;
     this.mcu.uart[0].onByte = b => { const a = sensor.byte(b); if (a) { this.out.push(...a); this.nextByte = this.ns + 2e6; } };
-    this.mcu.qspi[1].setInputValue(true);  // BOOT not pressed
+    this.boot(false);
     this.ns = 0;
     this.usbReset = false; this.pull = false; this.ep0 = []; this.in = {}; this.armed = {}; this.outQ = {};
     const usb = this.usb = this.mcu.usbCtrl;
@@ -146,7 +155,7 @@ class Board {
     this.run(20);
     return true;
   }
-  boot(on) { this.mcu.qspi[1].setInputValue(!on); }
+  boot(on) { this.pressed = on; this.chipSelect(); }
   hold(ms) { this.boot(true); this.run(ms); this.boot(false); }
   touch(finger, ms = 1500) {
     this.in[1] = [];
@@ -289,6 +298,8 @@ function entropyScenario() {
   check("starts with a broken random source", b.enumerate());
   b.boot(true); b.run(3200); b.boot(false);
   check("refuses setup instead of making weak keys", !b.enumerate(2500) && b.mcu.flash.subarray(0x1FE000, 0x200000).every(x => x === 255));
+  b.rosc = () => Math.random() < 0.5 ? 1 : 0;
+  check("the same steps open setup once the source is healthy", openSetup(b));
 }
 
 const t0 = Date.now();
