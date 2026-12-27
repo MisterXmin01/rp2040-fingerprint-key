@@ -106,3 +106,5 @@ Open Notepad and touch the sensor. (If you chose *With the desktop app*, use a p
 ## Updating the firmware
 
 Repeat step 1. Your passwords and fingerprints are kept, because an update does not touch the part of the memory that holds them.
+
+If you use the [desktop app](DESKTOP-APP.md), open setup afterwards and start **FPKEYAPP.EXE** on the drive again. It offers to update the installed app and keeps your list.
