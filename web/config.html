@@ -1,0 +1,443 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src %SCRIPT_HASH%; style-src %STYLE_HASH%; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fingerprint Key setup</title>
+<style>
+:root{color-scheme:light dark;--bg:#f4f5f3;--card:#fff;--ink:#1c2321;--soft:#5d6865;--line:#d9dedb;--key:#0b6b57;--key-ink:#fff;--warn:#8a4b00;--warn-bg:#fff3e0;--bad:#a5281b}
+@media(prefers-color-scheme:dark){:root{--bg:#131716;--card:#1c2220;--ink:#e6ebe9;--soft:#9aa6a2;--line:#313a37;--key:#4cc2a5;--key-ink:#06231c;--warn:#ffc46b;--warn-bg:#33270f;--bad:#ff8d7e}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Segoe UI",system-ui,sans-serif}
+main{max-width:44rem;margin:0 auto;padding:2rem 1rem 7rem}
+h1{font-size:1.5rem;margin:0 0 .25rem}h2{font-size:1.1rem;margin:0}
+p{margin:.35rem 0}.soft{color:var(--soft);font-size:.92rem}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1rem 1.1rem;margin-top:1rem}
+.head{display:flex;justify-content:space-between;align-items:center;gap:1rem}
+button,select,input{font:inherit;color:inherit;border-radius:7px;border:1px solid var(--line);background:var(--card);padding:.45rem .8rem;min-height:2.5rem}
+button{cursor:pointer}button:hover{border-color:var(--key)}button:disabled{opacity:.5;cursor:default}
+button.go{background:var(--key);color:var(--key-ink);border-color:var(--key);font-weight:600}
+button.bad{color:var(--bad)}
+:focus-visible{outline:3px solid var(--key);outline-offset:2px}
+ul{list-style:none;margin:.75rem 0 0;padding:0}
+li{display:flex;align-items:center;gap:.6rem;padding:.6rem 0;border-top:1px solid var(--line)}
+li>div{flex:1;min-width:0;overflow-wrap:anywhere}
+label{display:block;margin:.8rem 0 .25rem;font-weight:600}
+label.check{display:flex;gap:.6rem;font-weight:400;align-items:flex-start}
+label.check input{min-height:0;margin-top:.35rem}
+input[type=text],select{width:100%}
+.secret{font-family:Consolas,monospace;-webkit-text-security:disc}.secret.show{-webkit-text-security:none}
+.pair{display:flex;gap:.5rem}
+.note{background:var(--warn-bg);color:var(--warn);border-radius:8px;padding:.6rem .8rem;margin-top:.8rem}
+dialog{border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);width:min(32rem,calc(100% - 2rem));padding:1.2rem}
+dialog::backdrop{background:#0008}
+.row{display:flex;gap:.6rem;justify-content:flex-end;margin-top:1.2rem;flex-wrap:wrap}
+#bar{position:fixed;inset:auto 0 0;background:var(--card);border-top:1px solid var(--line);padding:.8rem 1rem}
+#bar>div{max-width:44rem;margin:0 auto;display:flex;gap:.8rem;align-items:center;justify-content:space-between}
+.err{color:var(--bad)}[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <h1>Fingerprint Key setup</h1>
+  <p class="soft" id="sub">This page runs from the device itself. It has no internet access and saves nothing on this PC.</p>
+
+  <section id="start">
+    <h2>Connect</h2>
+    <p>Click the button and choose <strong>Fingerprint Key (setup)</strong> in the list.</p>
+    <p id="nohid" class="note" hidden>This browser cannot talk to the device. Open this file in Microsoft Edge or Google Chrome.</p>
+    <p><button class="go" id="connect">Connect to device</button></p>
+  </section>
+
+  <div id="app" hidden>
+    <p id="first" class="note" hidden>New device: add a password, enrol at least two fingers in case one is injured, then save.</p>
+    <p id="weak" class="note" hidden>This sensor has no private storage, so the vault is tied only to serial numbers. It is easier to copy than normal. See the security notes.</p>
+    <section>
+      <div class="head"><h2>Passwords</h2><button id="addEntry">Add password</button></div>
+      <p class="soft">Stored passwords can be replaced but never shown again.</p>
+      <ul id="entries"></ul>
+    </section>
+    <section>
+      <div class="head"><h2>Fingers</h2><button id="addFinger">Enrol finger</button></div>
+      <p class="soft">Each finger types the password you choose. Several fingers can share one.</p>
+      <ul id="fingers"></ul>
+    </section>
+    <section>
+      <h2>Settings</h2>
+      <label for="layout">Keyboard layout of the PC</label>
+      <select id="layout"></select>
+      <p class="soft">Must match the layout Windows uses, including on the sign-in screen.</p>
+      <label class="check"><input type="checkbox" id="hints"><span>Choose the password by window<br><span class="soft">Needs the optional helper script on the PC. Leave this off if you do not use it.</span></span></label>
+    </section>
+    <section>
+      <div class="head"><h2>Vault passphrase</h2><div class="pair" id="passButtons"></div></div>
+      <p class="soft" id="passText"></p>
+    </section>
+    <section>
+      <div class="head"><h2>Erase everything</h2><button class="bad" id="reset">Factory reset</button></div>
+      <p class="soft">Deletes all passwords and fingerprints from the device.</p>
+    </section>
+  </div>
+</main>
+
+<div id="bar" hidden><div><span id="status" role="status"></span><span class="pair"><button id="leave">Finish</button><button class="go" id="save">Save to device</button></span></div></div>
+
+<dialog id="dEntry">
+  <h2 id="eTitle"></h2>
+  <label for="eLabel">Name</label><input type="text" id="eLabel" autocomplete="off" spellcheck="false" placeholder="Windows sign-in">
+  <label for="eSecret">Password or PIN</label>
+  <div class="pair"><input type="text" id="eSecret" class="secret" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" writingsuggestions="false" data-bwignore="true" data-1p-ignore data-lpignore="true"><button id="eShow" aria-pressed="false">Show</button></div>
+  <p class="soft" id="eKeep">Leave empty to keep the stored one. Type it by hand: pasting leaves a copy in the clipboard history.</p>
+  <label class="check"><input type="checkbox" id="eEnter"><span>Press Enter afterwards</span></label>
+  <label class="check"><input type="checkbox" id="eWake"><span>Windows lock screen: dismiss the picture first</span></label>
+  <label class="check"><input type="checkbox" id="eProt"><span>Protect with the vault passphrase<br><span class="soft">Needs the passphrase once each time the device loses power.</span></span></label>
+  <p class="err" id="eErr" role="alert"></p>
+  <div class="row"><button data-close>Cancel</button><button class="go" id="eOk">Add</button></div>
+</dialog>
+
+<dialog id="dFinger">
+  <h2 id="fTitle"></h2>
+  <label for="fLabel">Name</label><input type="text" id="fLabel" autocomplete="off" spellcheck="false" placeholder="Right index">
+  <div id="fMap"></div>
+  <p class="err" id="fErr" role="alert"></p>
+  <div class="row"><button data-close>Cancel</button><button class="go" id="fOk">OK</button></div>
+</dialog>
+
+<dialog id="dPass">
+  <h2 id="pTitle"></h2>
+  <p class="soft" id="pText"></p>
+  <label for="pOne">Passphrase</label><input type="text" id="pOne" class="secret" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" writingsuggestions="false" data-bwignore="true" data-1p-ignore data-lpignore="true">
+  <div id="pRepeat"><label for="pTwo">Repeat it</label><input type="text" id="pTwo" class="secret" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" writingsuggestions="false" data-bwignore="true" data-1p-ignore data-lpignore="true"></div>
+  <p class="err" id="pErr" role="alert"></p>
+  <div class="row"><button data-close>Cancel</button><button class="go" id="pOk">OK</button></div>
+</dialog>
+
+<dialog id="dAsk"><h2 id="aTitle"></h2><p id="aText"></p>
+  <div class="row"><button id="aNo">Cancel</button><button class="go" id="aYes"></button></div></dialog>
+
+<dialog id="dWait"><h2 id="wTitle"></h2><p id="wText" role="status"></p>
+  <div class="row"><button id="wCancel">Cancel</button></div></dialog>
+
+<script>
+"use strict";
+const VID = 0x1209, PID = 0x0003, PROTO = 1, ITERATIONS = 2000000, NONE = 255;
+const OP = {HELLO:0x01,STATE:0x02,ENTRY_PUT:0x10,ENTRY_DELETE:0x11,ENROLL:0x20,FINGER_PUT:0x21,FINGER_DELETE:0x22,CANCEL:0x23,
+  OPTIONS:0x30,SALT:0x31,PASS_SET:0x32,PASS_UNLOCK:0x33,PASS_REMOVE:0x34,PASS_FORGET:0x35,COMMIT:0x40,EXIT:0x41,RESET:0x50};
+const F_ENTER = 1, F_WAKE = 2, F_PROT = 4, OPT_HINTS = 1;
+const CONTEXTS = ["Windows lock screen", "Bitwarden app", "Custom 1", "Custom 2", "Custom 3", "Custom 4", "Custom 5", "Custom 6"];
+const ERRORS = {1:"The device rejected that input.",2:"There is no free space left.",3:"That item no longer exists.",
+  4:"Unlock the vault passphrase first.",5:"Wrong passphrase.",6:"The device could not encrypt this. Unplug it and try again.",
+  7:"A character is not available on the selected keyboard layout. Change the layout or the password.",
+  8:"The sensor did not answer properly. Check the wiring and try again.",9:"This finger is already enrolled.",
+  10:"Time ran out. Nothing was changed.",11:"Cancelled. Nothing was changed.",12:"Writing to flash failed. The old data is still in place.",
+  13:"Still in use. Delete the protected passwords first.",14:"The device is busy."};
+const $ = id => document.getElementById(id);
+const enc = new TextEncoder(), dec = new TextDecoder();
+let dev, info, state, onEvent = () => {}, pending = null, queue = Promise.resolve(), rx = null;
+
+// ---- transport: 64-byte reports, see docs/PROTOCOL.md
+function onReport(e) {
+  const r = new Uint8Array(e.data.buffer, e.data.byteOffset, e.data.byteLength);
+  let d = r.subarray(2, 2 + r[1]);
+  if (r[0] & 0x80) { rx = {want: d[0] | d[1] << 8, parts: [], have: 0, seq: 0}; d = d.subarray(2); }
+  if (!rx || (r[0] & 0x7f) !== rx.seq) { rx = null; return; }
+  rx.parts.push(...d); rx.have += d.length; rx.seq = rx.seq + 1 & 0x7f;
+  if (rx.have < rx.want) return;
+  const m = Uint8Array.from(rx.parts); rx = null;
+  if (m[0] >= 0xE0) return onEvent(m);
+  if (pending && m[0] === (pending.op | 0x80)) { const p = pending; pending = null; p.done(m); }
+}
+async function sendMessage(msg) {
+  const r = new Uint8Array(64);
+  let pos = 0, seq = 0;
+  while (pos < msg.length || seq === 0) {
+    r.fill(0);
+    let off = 2;
+    r[0] = seq & 0x7f;
+    if (seq === 0) { r[0] = 0x80; r[2] = msg.length & 255; r[3] = msg.length >> 8; off = 4; }
+    const n = Math.min(64 - off, msg.length - pos);
+    r.set(msg.subarray(pos, pos + n), off);
+    r[1] = n + off - 2;
+    await dev.sendReport(0, r);
+    pos += n; seq++;
+  }
+  r.fill(0);
+}
+function call(op, ...parts) {
+  const run = async () => {
+    const len = parts.reduce((n, p) => n + (typeof p === "number" ? 1 : p.length), 1);
+    const msg = new Uint8Array(len);
+    let i = 1; msg[0] = op;
+    for (const p of parts) if (typeof p === "number") msg[i++] = p; else { msg.set(p, i); i += p.length; }
+    const answer = new Promise((done, fail) => { pending = {op, done, fail}; });
+    try { await sendMessage(msg); } finally { msg.fill(0); }
+    const m = await answer;
+    if (m[1]) { const e = new Error(ERRORS[m[1]] || "Error " + m[1]); e.code = m[1]; throw e; }
+    return m.subarray(2);
+  };
+  const p = queue.then(run, run);
+  queue = p.catch(() => {});
+  return p;
+}
+class Reader {
+  constructor(b) { this.b = b; this.i = 0; }
+  u8() { return this.b[this.i++]; }
+  bytes(n) { this.i += n; return this.b.slice(this.i - n, this.i); }
+  str() { return dec.decode(this.bytes(this.u8())); }
+}
+
+// ---- state
+async function refresh() {
+  const r = new Reader(await call(OP.STATE));
+  state = {layout: r.u8(), options: r.u8(), passSet: r.u8(), unlocked: r.u8(), salt: r.bytes(16), dirty: r.u8(), bind: r.u8(), entries: [], fingers: []};
+  for (let n = r.u8(); n--;) state.entries.push({idx: r.u8(), flags: r.u8(), label: r.str()});
+  for (let n = r.u8(); n--;) state.fingers.push({idx: r.u8(), label: r.str(), map: r.bytes(1 + info.contexts)});
+  render();
+}
+function el(tag, props, ...kids) { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; }
+function button(text, fn, cls) { return el("button", {textContent: text, onclick: fn, className: cls || ""}); }
+const entryName = i => (state.entries.find(e => e.idx === i) || {label: "nothing"}).label;
+
+function render() {
+  const hints = state.options & OPT_HINTS;
+  $("entries").replaceChildren(...state.entries.map(e => {
+    const tags = [e.flags & F_ENTER && "presses Enter", e.flags & F_WAKE && "lock screen", e.flags & F_PROT && "passphrase-protected"].filter(Boolean);
+    return el("li", {}, el("div", {}, e.label, el("div", {className: "soft", textContent: tags.join(", ")})),
+      button("Edit", () => editEntry(e)), button("Delete", () => removeEntry(e), "bad"));
+  }));
+  $("fingers").replaceChildren(...state.fingers.map(f => {
+    const text = [(hints ? "Without helper: " : "Types: ") + entryName(f.map[0])];
+    if (hints) CONTEXTS.forEach((c, i) => { if (f.map[i + 1] !== NONE) text.push(c + ": " + entryName(f.map[i + 1])); });
+    return el("li", {}, el("div", {}, f.label, el("div", {className: "soft", textContent: text.join(" · ")})),
+      button("Edit", () => editFinger(f)), button("Delete", () => removeFinger(f), "bad"));
+  }));
+  $("addEntry").disabled = state.entries.length >= info.maxEntries;
+  $("addFinger").disabled = state.fingers.length >= info.maxFingers;
+  $("layout").value = state.layout;
+  $("hints").checked = !!hints;
+  $("first").hidden = state.fingers.length > 0 && state.entries.length > 0;
+  $("weak").hidden = state.bind !== 2;
+  const pb = [];
+  if (!state.passSet) pb.push(button("Set passphrase", () => passDialog("set")));
+  else if (!state.unlocked) pb.push(button("Unlock", () => passDialog("unlock"), "go"), button("Forgotten", forgetPass, "bad"));
+  else pb.push(button("Change", () => passDialog("set")), button("Remove", removePass, "bad"));
+  $("passButtons").replaceChildren(...pb);
+  $("passText").textContent = !state.passSet ? "Off. Set one to keep chosen passwords unreadable even if someone steals the device."
+    : state.unlocked ? "Unlocked until the device loses power." : "Locked. Protected passwords cannot be typed until you unlock.";
+  say(state.dirty ? "Unsaved changes" : "Everything is saved");
+  $("save").disabled = !state.dirty;
+}
+function say(t, bad) { $("status").textContent = t; $("status").className = bad ? "err" : ""; }
+async function attempt(fn) {
+  try { await fn(); await refresh(); return true; }
+  catch (e) { if (dev && dev.opened) await refresh().catch(() => {}); say(e.message, true); return false; }
+}
+
+// ---- dialogs
+document.querySelectorAll("[data-close]").forEach(b => { b.onclick = () => b.closest("dialog").close(); });
+["dEntry", "dPass"].forEach(id => $(id).addEventListener("close", () => {
+  $(id).querySelectorAll(".secret").forEach(i => { i.value = ""; i.classList.remove("show"); });
+  $("eShow").setAttribute("aria-pressed", "false"); $("eShow").textContent = "Show";
+}));
+$("dWait").addEventListener("cancel", e => { e.preventDefault(); $("wCancel").click(); });
+function ask(title, text, yes) {
+  $("aTitle").textContent = title; $("aText").textContent = text; $("aYes").textContent = yes;
+  $("dAsk").showModal();
+  return new Promise(r => {
+    $("aYes").onclick = () => { r(true); $("dAsk").close(); };
+    $("aNo").onclick = () => $("dAsk").close();
+    $("dAsk").onclose = () => r(false);
+  });
+}
+async function waitFor(title, text, event, fn) {
+  $("wTitle").textContent = title; $("wText").textContent = text; $("wCancel").disabled = false;
+  $("wCancel").onclick = () => { $("wCancel").disabled = true; sendMessage(Uint8Array.of(OP.CANCEL)); };
+  onEvent = event; $("dWait").showModal();
+  try { return await fn(); } finally { onEvent = () => {}; $("dWait").close(); }
+}
+function labelBytes(input) {
+  const b = enc.encode(input.value.trim());
+  if (!b.length) throw new Error("Enter a name.");
+  if (b.length > info.maxLabel) throw new Error("The name is too long.");
+  return b;
+}
+
+let editing;
+function editEntry(e) {
+  editing = e || null;
+  $("eTitle").textContent = e ? "Edit password" : "Add password";
+  $("eOk").textContent = e ? "Apply" : "Add";
+  $("eLabel").value = e ? e.label : "";
+  $("eSecret").value = "";
+  $("eKeep").textContent = (e ? "Leave empty to keep the stored one. " : "") + "Type it by hand: pasting leaves a copy in the clipboard history.";
+  $("eEnter").checked = e ? !!(e.flags & F_ENTER) : true;
+  $("eWake").checked = !!(e && e.flags & F_WAKE);
+  $("eProt").checked = !!(e && e.flags & F_PROT);
+  $("eProt").disabled = !state.unlocked;
+  $("eErr").textContent = "";
+  $("dEntry").showModal();
+}
+$("eShow").onclick = () => {
+  const on = $("eSecret").classList.toggle("show");
+  $("eShow").setAttribute("aria-pressed", on); $("eShow").textContent = on ? "Hide" : "Show";
+};
+$("eOk").onclick = async () => {
+  let secret;
+  try {
+    const label = labelBytes($("eLabel"));
+    secret = enc.encode($("eSecret").value);
+    const flags = ($("eEnter").checked ? F_ENTER : 0) | ($("eWake").checked ? F_WAKE : 0) | ($("eProt").checked ? F_PROT : 0);
+    if (!editing && !secret.length) throw new Error("Enter a password.");
+    if (secret.length > info.maxSecret) throw new Error("The password is too long.");
+    if (editing && !secret.length && (editing.flags ^ flags) & F_PROT) throw new Error("Enter the password again to change its protection.");
+    await call(OP.ENTRY_PUT, editing ? editing.idx : NONE, flags, label.length, label, secret.length, secret);
+    $("dEntry").close();
+    await refresh();
+  } catch (e) { $("eErr").textContent = e.message; }
+  finally { if (secret) secret.fill(0); }
+};
+async function removeEntry(e) {
+  if (await ask("Delete “" + e.label + "”?", "Fingers that type it will type nothing.", "Delete")) attempt(() => call(OP.ENTRY_DELETE, e.idx));
+}
+
+function picker(id, text, value) {
+  const s = el("select", {id});
+  s.append(el("option", {value: NONE, textContent: "Nothing"}), ...state.entries.map(e => el("option", {value: e.idx, textContent: e.label})));
+  s.value = value;
+  return [el("label", {htmlFor: id, textContent: text}), s];
+}
+let finger;
+function editFinger(f) {
+  finger = f || null;
+  $("fTitle").textContent = f ? "Edit finger" : "Enrol finger";
+  $("fOk").textContent = f ? "Apply" : "Start";
+  $("fLabel").value = f ? f.label : "";
+  $("fErr").textContent = "";
+  const hints = state.options & OPT_HINTS, map = f ? f.map : new Uint8Array(1 + info.contexts).fill(NONE);
+  const kids = picker("m0", hints ? "Types when the helper is not running" : "Types", map[0]);
+  if (hints) CONTEXTS.forEach((c, i) => kids.push(...picker("m" + (i + 1), "Types in: " + c, map[i + 1])));
+  $("fMap").replaceChildren(...kids);
+  $("dFinger").showModal();
+}
+$("fOk").onclick = async () => {
+  try {
+    const label = labelBytes($("fLabel"));
+    const map = finger ? finger.map.slice() : new Uint8Array(1 + info.contexts).fill(NONE);
+    for (let i = 0; i <= info.contexts; i++) if ($("m" + i)) map[i] = +$("m" + i).value;
+    $("dFinger").close();
+    await attempt(async () => {
+      let idx = finger ? finger.idx : 0;
+      if (!finger) {
+        const show = m => {
+          if (m[0] !== 0xE0) return;
+          $("wText").textContent = ["Place the finger on the sensor. ", "Lift the finger. ", "That one was unclear. Place the finger again. "][m[1]] + "(" + m[2] + " of " + m[3] + ")";
+        };
+        idx = (await waitFor("Enrol finger", "Place the finger on the sensor.", show, () => call(OP.ENROLL, label.length, label)))[0];
+      }
+      await call(OP.FINGER_PUT, idx, label.length, label, map);
+    });
+  } catch (e) { $("fErr").textContent = e.message; }
+};
+async function removeFinger(f) {
+  if (await ask("Delete finger “" + f.label + "”?", "It will no longer type anything or open this setup.", "Delete")) attempt(() => call(OP.FINGER_DELETE, f.idx));
+}
+
+// ---- passphrase: stretched here because a PC is far faster at it than the device
+async function stretch(text, salt) {
+  const raw = enc.encode(text.normalize("NFC"));
+  try {
+    const k = await crypto.subtle.importKey("raw", raw, "PBKDF2", false, ["deriveBits"]);
+    return new Uint8Array(await crypto.subtle.deriveBits({name: "PBKDF2", hash: "SHA-256", salt, iterations: ITERATIONS}, k, 256));
+  } finally { raw.fill(0); }
+}
+let passMode;
+function passDialog(mode) {
+  passMode = mode;
+  $("pTitle").textContent = mode === "unlock" ? "Unlock the vault" : "Set the vault passphrase";
+  $("pText").textContent = mode === "unlock" ? "Needed once each time the device loses power."
+    : "Use at least 14 characters, for example five random words. If you forget it, the protected passwords are lost.";
+  $("pRepeat").hidden = mode === "unlock";
+  $("pErr").textContent = "";
+  $("dPass").showModal();
+}
+$("pOk").onclick = async () => {
+  let key;
+  $("pOk").disabled = true;
+  try {
+    const text = $("pOne").value;
+    if (passMode === "set") {
+      if ([...text].length < 14) throw new Error("Use at least 14 characters.");
+      if (text !== $("pTwo").value) throw new Error("The two passphrases differ.");
+      key = await stretch(text, await call(OP.SALT));
+      await call(OP.PASS_SET, key);
+    } else {
+      key = await stretch(text, state.salt);
+      await call(OP.PASS_UNLOCK, key);
+    }
+    $("dPass").close();
+    await refresh();
+  } catch (e) { $("pErr").textContent = e.message; }
+  finally { if (key) key.fill(0); $("pOk").disabled = false; }
+};
+const removePass = () => attempt(() => call(OP.PASS_REMOVE));
+async function forgetPass() {
+  if (await ask("Give up the protected passwords?", "Without the passphrase they cannot be recovered. This deletes them and turns the passphrase off.", "Delete them")) attempt(() => call(OP.PASS_FORGET));
+}
+
+// ---- settings, save, leave
+$("layout").onchange = $("hints").onchange = () => attempt(() => call(OP.OPTIONS, +$("layout").value, $("hints").checked ? OPT_HINTS : 0));
+$("addEntry").onclick = () => editEntry();
+$("addFinger").onclick = () => editFinger();
+$("save").onclick = async () => {
+  if (!state.fingers.length) return say("Enrol at least one finger before saving.", true);
+  await attempt(() => waitFor("Press the BOOT button", "Tap BOOT on the device once to confirm that you want to save.", () => {}, () => call(OP.COMMIT)));
+};
+$("leave").onclick = async () => {
+  if (state.dirty && !await ask("Leave without saving?", "Your changes will be lost.", "Leave")) return;
+  await call(OP.EXIT).catch(() => {});
+  finished("Setup is closed. The device types again. You can close this tab.");
+};
+$("reset").onclick = async () => {
+  if (!await ask("Erase everything?", "All passwords and fingerprints will be deleted. This cannot be undone.", "Continue")) return;
+  try {
+    await waitFor("Hold the BOOT button", "Hold BOOT on the device for 5 seconds to erase it.", () => {}, () => call(OP.RESET));
+    finished("The device is empty. Hold BOOT for 3 seconds to set it up again.");
+  } catch (e) { say(e.message, true); }
+};
+function finished(text) {
+  document.querySelectorAll("dialog[open]").forEach(d => d.close());
+  $("app").hidden = $("bar").hidden = true; $("start").hidden = false;
+  $("sub").textContent = text; dev = null;
+}
+
+async function connect() {
+  const filters = [{vendorId: VID, productId: PID, usagePage: 0xFF00}];
+  [dev] = await navigator.hid.requestDevice({filters});
+  if (!dev) return;
+  if (!dev.opened) await dev.open();
+  dev.addEventListener("inputreport", onReport);
+  const r = new Reader(await call(OP.HELLO, PROTO, crypto.getRandomValues(new Uint8Array(32))));
+  r.u8();
+  info = {version: r.str(), maxEntries: r.u8(), maxFingers: r.u8(), maxLabel: r.u8(), maxSecret: r.u8(), contexts: r.u8(), layouts: []};
+  for (let n = r.u8(); n--;) info.layouts.push(r.str());
+  $("layout").replaceChildren(...info.layouts.map((n, i) => el("option", {value: i, textContent: n})));
+  $("sub").textContent = "Connected. Firmware " + info.version + ". This page has no internet access and saves nothing on this PC.";
+  $("start").hidden = true; $("app").hidden = $("bar").hidden = false;
+  await refresh();
+  // New device: start with the layout that matches the browser's language.
+  const guess = [["en-gb", 1], ["de-ch", 3], ["de", 2], ["fr-be", 10], ["fr", 4], ["es", 5], ["it", 6], ["sv", 7], ["fi", 7], ["da", 8], ["nb", 9], ["no", 9]]
+    .find(([l]) => navigator.language.toLowerCase().startsWith(l));
+  if (guess && !state.dirty && !state.entries.length && !state.fingers.length) await attempt(() => call(OP.OPTIONS, guess[1], 0));
+}
+$("connect").onclick = () => connect().catch(e => { $("sub").textContent = "Could not connect: " + e.message; });
+if (!navigator.hid) { $("nohid").hidden = false; $("connect").disabled = true; }
+else navigator.hid.addEventListener("disconnect", e => {
+  if (e.device !== dev) return;
+  if (pending) { pending.fail(new Error("The device was disconnected.")); pending = null; }
+  finished("The device was disconnected. Unsaved changes are gone.");
+});
+</script>
+</body>
+</html>

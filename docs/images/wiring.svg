@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 580" font-family="Segoe UI, Arial, sans-serif" font-size="16" role="img" aria-labelledby="t d">
+<title id="t">Wiring between the ZW111 and the RP2040-Zero</title><desc id="d">Pin 1 V_SENSOR and pin 3 VCC to 3V3, pin 2 TOUCH_OUT to GP27, pin 4 TX to GP29, pin 5 RX to GP28, pin 6 GND to GND.</desc>
+<rect width="900" height="580" fill="#fff"/>
+<text x="40" y="50" font-size="20" font-weight="600">ZW111 sensor</text><text x="40" y="74" fill="#555">6-pin connector on the back</text>
+<rect x="180" y="100" width="120" height="310" rx="8" fill="#f3f3ee" stroke="#777"/>
+<text x="165" y="136" text-anchor="end" font-weight="600">V_SENSOR</text><circle cx="280" cy="130" r="9" fill="#d22"/><text x="240" y="136" text-anchor="middle">pin 1</text>
+<path d="M289 130H560V200H612" fill="none" stroke="#fff" stroke-width="8"/>
+<text x="165" y="186" text-anchor="end" font-weight="600">TOUCH_OUT</text><circle cx="280" cy="180" r="9" fill="#b06a00"/><text x="240" y="186" text-anchor="middle">pin 2</text>
+<path d="M289 180H480V335H612" fill="none" stroke="#fff" stroke-width="8"/>
+<text x="165" y="236" text-anchor="end" font-weight="600">VCC</text><circle cx="280" cy="230" r="9" fill="#d22"/><text x="240" y="236" text-anchor="middle">pin 3</text>
+<path d="M289 230H560V200H612" fill="none" stroke="#fff" stroke-width="8"/>
+<text x="165" y="286" text-anchor="end" font-weight="600">TX</text><circle cx="280" cy="280" r="9" fill="#0a7d33"/><text x="240" y="286" text-anchor="middle">pin 4</text>
+<path d="M289 280H440V245H612" fill="none" stroke="#fff" stroke-width="8"/>
+<text x="165" y="336" text-anchor="end" font-weight="600">RX</text><circle cx="280" cy="330" r="9" fill="#1558c0"/><text x="240" y="336" text-anchor="middle">pin 5</text>
+<path d="M289 330H400V290H612" fill="none" stroke="#fff" stroke-width="8"/>
+<text x="165" y="386" text-anchor="end" font-weight="600">GND</text><circle cx="280" cy="380" r="9" fill="#222"/><text x="240" y="386" text-anchor="middle">pin 6</text>
+<path d="M289 380H520V155H612" fill="none" stroke="#fff" stroke-width="8"/>
+<path d="M289 130H560V200H612" fill="none" stroke="#d22" stroke-width="3.5" stroke-linejoin="round"/>
+<path d="M289 180H480V335H612" fill="none" stroke="#b06a00" stroke-width="3.5" stroke-linejoin="round"/>
+<path d="M289 230H560V200H612" fill="none" stroke="#d22" stroke-width="3.5" stroke-linejoin="round"/>
+<path d="M289 280H440V245H612" fill="none" stroke="#0a7d33" stroke-width="3.5" stroke-linejoin="round"/>
+<path d="M289 330H400V290H612" fill="none" stroke="#1558c0" stroke-width="3.5" stroke-linejoin="round"/>
+<path d="M289 380H520V155H612" fill="none" stroke="#222" stroke-width="3.5" stroke-linejoin="round"/>
+<circle cx="560" cy="200" r="5.5" fill="#d22"/>
+<text x="610" y="38" font-size="20" font-weight="600">RP2040-Zero</text><text x="610" y="58" fill="#555">seen from the top, USB up</text>
+<rect x="600" y="82" width="220" height="418" rx="10" fill="#20303f"/><rect x="668" y="70" width="84" height="46" rx="6" fill="#c9ced2" stroke="#888"/><text x="710" y="99" text-anchor="middle">USB-C</text>
+<circle cx="618" cy="110" r="9" fill="#7d8790"/><text x="636" y="116" fill="#9aa4ad" font-weight="400">5V</text>
+<circle cx="618" cy="155" r="9" fill="#f2c14e"/><text x="636" y="161" fill="#fff" font-weight="600">GND</text>
+<circle cx="618" cy="200" r="9" fill="#f2c14e"/><text x="636" y="206" fill="#fff" font-weight="600">3V3</text>
+<circle cx="618" cy="245" r="9" fill="#f2c14e"/><text x="636" y="251" fill="#fff" font-weight="600">GP29</text>
+<circle cx="618" cy="290" r="9" fill="#f2c14e"/><text x="636" y="296" fill="#fff" font-weight="600">GP28</text>
+<circle cx="618" cy="335" r="9" fill="#f2c14e"/><text x="636" y="341" fill="#fff" font-weight="600">GP27</text>
+<circle cx="618" cy="380" r="9" fill="#7d8790"/><text x="636" y="386" fill="#9aa4ad" font-weight="400">GP26</text>
+<circle cx="618" cy="425" r="9" fill="#7d8790"/><text x="636" y="431" fill="#9aa4ad" font-weight="400">GP15</text>
+<circle cx="618" cy="470" r="9" fill="#7d8790"/><text x="636" y="476" fill="#9aa4ad" font-weight="400">GP14</text>
+<text x="668" y="136" fill="#ffb3a8" font-size="14">5V: leave free</text>
+<rect x="700" y="400" width="96" height="34" rx="6" fill="#0b6b57"/><text x="748" y="423" text-anchor="middle" fill="#fff" font-weight="600">BOOT</text><rect x="700" y="446" width="96" height="34" rx="6" fill="#5c6670"/><text x="748" y="469" text-anchor="middle" fill="#fff">RESET</text>
+<circle cx="100" cy="490" r="62" fill="#f3f3ee" stroke="#777"/><rect x="68" y="508" width="64" height="18" fill="#fff" stroke="#777"/><text x="74" y="522" font-size="13">1</text><text x="118" y="522" font-size="13">6</text>
+<text x="180" y="482">Back of the sensor, connector in the lower half:</text><text x="180" y="504"><tspan font-weight="600">pin 1 is on the left</tspan>, pin 6 on the right.</text><text x="180" y="526" fill="#555">Wire colours differ between cables. Go by position.</text></svg>

@@ -1,0 +1,387 @@
+#include <string.h>
+
+#include "board.h"
+#include "hardware/watchdog.h"
+#include "pico/stdlib.h"
+#include "pico/unique_id.h"
+#include "platform.h"
+#include "session.h"
+#include "tusb.h"
+#include "wipe.h"
+
+static zw_params_t sensor;
+static bool sensor_ok;
+static uint8_t prot_key[FK_KEY_LEN];  // in RAM only, until power is lost
+static bool unlocked;
+static uint8_t misses;
+static uint32_t locked_from, locked_for;
+
+uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
+
+void pump(void) {
+  watchdog_update();
+  if (tud_inited()) tud_task();
+  led_task();
+}
+
+void pause_ms(uint32_t ms) {
+  uint32_t t0 = now_ms();
+  while (now_ms() - t0 < ms) pump();
+}
+
+static void ring(zw_ring_t mode, zw_color_t color, uint8_t cycles) {
+  if (sensor_ok) zw_ring(&sensor_io, mode, color, cycles);
+}
+static void ring_off(void) { ring(ZW_RING_OFF, ZW_BLUE, 0); }
+
+static bool sensor_start(void) {
+  sensor_ok = zw_probe(&sensor_io) == ZW_OK && zw_read_params(&sensor_io, &sensor) == ZW_OK;
+  led_set(sensor_ok ? LED_OFF : LED_BLUE_FAST);
+  return sensor_ok;
+}
+
+// --- hardware binding -------------------------------------------------------
+
+static bool read_hw(fk_hw_t *hw, uint8_t bind_mode) {
+  pico_unique_board_id_t id;
+  memset(hw, 0, sizeof *hw);
+  pico_get_unique_board_id(&id);
+  memcpy(hw->board_id, id.id, sizeof hw->board_id);
+  hw->bind_mode = bind_mode;
+  if (zw_chip_serial(&sensor_io, hw->sensor_serial) != ZW_OK) return false;
+  return bind_mode != FK_BIND_NOTEPAD ||
+         zw_notepad_read(&sensor_io, NOTEPAD_PAGE, hw->sensor_secret) == ZW_OK;
+}
+
+// Writes a fresh random key half into the sensor and reads it back.
+static bool new_sensor_secret(void) {
+  uint8_t a[32], b[32];
+  bool ok = fk_random(a, 32) && zw_notepad_write(&sensor_io, NOTEPAD_PAGE, a) == ZW_OK &&
+            zw_notepad_read(&sensor_io, NOTEPAD_PAGE, b) == ZW_OK && fk_equal(a, b, 32);
+  fk_wipe(a, 32);
+  fk_wipe(b, 32);
+  return ok;
+}
+
+// Opens the saved vault. The sensor has to supply its half of the key each time.
+static store_state_t load(fk_vault_t *v) {
+  uint8_t mode = store_bind_mode();
+  if (!mode) return STORE_EMPTY;
+  fk_hw_t hw;
+  store_state_t st = read_hw(&hw, mode) ? store_load(&hw, v) : STORE_FOREIGN;
+  fk_wipe(&hw, sizeof hw);
+  return st;
+}
+
+// --- typing -----------------------------------------------------------------
+
+static bool locked_out(void) { return locked_for && now_ms() - locked_from < locked_for; }
+
+static void miss(void) {
+  ring(ZW_RING_FLASH, ZW_RED, 2);
+  if (++misses < MAX_MISSES) return;
+  misses = 0;
+  locked_from = now_ms();
+  locked_for = locked_for ? locked_for * 2 : LOCKOUT_MS;
+  if (locked_for > LOCKOUT_MAX_MS) locked_for = LOCKOUT_MAX_MS;
+}
+
+// Returns the finger index, or -1. Counts misses.
+static int identify(const fk_vault_t *v) {
+  uint16_t slot, score;
+  uint8_t cc = zw_match(&sensor_io, sensor.capacity, &slot, &score);
+  int f = cc == ZW_OK ? fk_finger_by_slot(v, slot) : -1;
+  if (f >= 0) {
+    misses = 0;
+    locked_for = 0;
+    return f;
+  }
+  // Only a clean read that matched nobody counts against the limit.
+  if (cc == ZW_OK || cc == ZW_NOT_FOUND || cc == ZW_DB_EMPTY) miss();
+  else if (cc == ZW_E_TIMEOUT) sensor_start();
+  else ring(ZW_RING_FLASH, ZW_YELLOW, 1);  // smudged or lifted too early
+  return -1;
+}
+
+static void touch(void) {
+  static fk_vault_t v;
+  uint8_t secret[FK_SECRET_MAX], len = 0;
+  if (locked_out()) { ring(ZW_RING_FLASH, ZW_RED, 3); return; }
+  store_state_t st = load(&v);
+  if (st == STORE_FOREIGN) ring(ZW_RING_FLASH, ZW_RED, 5);
+  if (st == STORE_OK) {
+    int f = identify(&v);
+    if (f >= 0 && tud_suspended()) {
+      tud_remote_wakeup();  // wake the PC; touch again to type
+      ring(ZW_RING_FLASH, ZW_BLUE, 1);
+    } else if (f >= 0) {
+      int hint = (v.options & FK_OPT_HINTS) ? usb_hint() : -1;
+      uint8_t e = fk_resolve(&v, (uint8_t)f, hint);
+      fk_status_t rs = e == FK_NONE ? FK_ERR_NOT_FOUND
+                                    : fk_entry_read(&v, e, unlocked ? prot_key : NULL, secret, &len);
+      if (rs == FK_OK) {
+        type_result_t t = type_secret(v.layout, v.entries[e].flags, secret, len, hint);
+        ring(ZW_RING_FLASH, t == TYPED ? ZW_GREEN : ZW_YELLOW, t == TYPED ? 1 : 3);
+      } else if (rs == FK_ERR_LOCKED) {
+        ring(ZW_RING_FLASH, ZW_PURPLE, 3);
+      } else {
+        ring(ZW_RING_FLASH, ZW_YELLOW, 2);
+      }
+    }
+  }
+  fk_wipe(secret, sizeof secret);
+  fk_wipe(&v, sizeof v);
+}
+
+// --- configuration ------------------------------------------------------------
+
+static fk_session_t session;
+static fk_rx_t rx;
+static bool cancel_seen, first_setup;
+
+static void cfg_send(void *ctx, const uint8_t *msg, uint16_t len) {
+  (void)ctx;
+  fk_tx_t tx;
+  uint8_t r[FK_REPORT_LEN];
+  fk_tx_start(&tx, msg, len);
+  while (fk_tx_next(&tx, r))
+    if (!usb_config_write(r)) return;
+}
+
+static void cfg_entropy(void *ctx, const uint8_t *d, size_t n) { (void)ctx; entropy_add(d, n); }
+
+// While the device waits for the user, the only accepted command is CANCEL.
+static bool cfg_cancelled(void *ctx) {
+  (void)ctx;
+  uint8_t r[FK_REPORT_LEN];
+  while (usb_config_read(r)) {
+    if (fk_rx_push(&rx, r, sizeof r) != FK_RX_DONE) continue;
+    if (rx.want == 1 && rx.buf[0] == FK_OP_CANCEL) cancel_seen = true;
+    fk_rx_reset(&rx);
+  }
+  return cancel_seen || !tud_mounted();
+}
+
+static fk_status_t wait_button(uint32_t hold_ms) {
+  uint8_t ev[2] = {FK_EV_BUTTON, hold_ms ? 1 : 0};
+  uint32_t t0 = now_ms(), down = 0;
+  bool released = false, was = false;
+  fk_status_t st = FK_ERR_TIMEOUT;
+  cancel_seen = false;
+  led_set(LED_WHITE_BLINK);
+  ring(ZW_RING_FLASH, hold_ms ? ZW_RED : ZW_WHITE, 0);
+  cfg_send(NULL, ev, sizeof ev);
+  while (now_ms() - t0 < CONFIRM_MS) {
+    pause_ms(20);
+    if (cfg_cancelled(NULL)) { st = FK_ERR_CANCELLED; break; }
+    bool on = boot_pressed();
+    if (!on && !was) released = true;  // ignore a button that was already held
+    if (on && !was) down = now_ms();
+    if (released && ((hold_ms && on && was && now_ms() - down >= hold_ms) ||
+                     (!hold_ms && !on && was))) { st = FK_OK; break; }
+    was = on;
+  }
+  led_set(LED_BLUE);
+  ring(ZW_RING_ON, ZW_CYAN, 0);
+  return st;
+}
+
+static fk_status_t cfg_commit(void *ctx, const fk_vault_t *v) {
+  (void)ctx;
+  fk_status_t st = wait_button(0);
+  if (st != FK_OK) return st;
+  if (first_setup && session.io.bind_mode == FK_BIND_NOTEPAD && !new_sensor_secret())
+    return FK_ERR_SENSOR;
+  fk_hw_t hw;
+  st = !read_hw(&hw, session.io.bind_mode) ? FK_ERR_SENSOR
+       : store_save(&hw, v)               ? FK_OK
+                                          : FK_ERR_FLASH;
+  fk_wipe(&hw, sizeof hw);
+  if (st == FK_OK) first_setup = false;
+  return st;
+}
+
+static void wipe_everything(void) {
+  store_erase();  // the passwords first
+  fk_wipe(prot_key, sizeof prot_key);
+  unlocked = false;
+  if (sensor_ok) {
+    zw_delete_all(&sensor_io);
+    new_sensor_secret();
+  }
+}
+
+static fk_status_t cfg_reset(void *ctx) {
+  (void)ctx;
+  fk_status_t st = wait_button(5000);
+  if (st == FK_OK) wipe_everything();
+  return st;
+}
+
+static void enroll_progress(void *ctx, zw_stage_t stage, uint8_t n, uint8_t total) {
+  (void)ctx;
+  uint8_t ev[4] = {FK_EV_ENROLL, (uint8_t)stage, n, total};
+  if (stage == ZW_STAGE_LIFT) ring(ZW_RING_ON, ZW_GREEN, 0);
+  else ring(ZW_RING_BREATHE, stage == ZW_STAGE_RETRY ? ZW_YELLOW : ZW_BLUE, 0);
+  cfg_send(NULL, ev, sizeof ev);
+}
+
+static fk_status_t cfg_enroll(void *ctx, uint8_t *slot) {
+  (void)ctx;
+  uint8_t used[32];
+  if (zw_index(&sensor_io, used) != ZW_OK) return FK_ERR_SENSOR;
+  uint16_t s = 0;
+  while (s < sensor.capacity && (used[s >> 3] >> (s & 7) & 1)) s++;
+  if (s == sensor.capacity) return FK_ERR_FULL;
+  const zw_enroll_cb_t cb = {enroll_progress, cfg_cancelled, NULL};
+  cancel_seen = false;
+  uint8_t cc = zw_enroll(&sensor_io, &sensor, s, ENROLL_MS, &cb);
+  ring(ZW_RING_ON, ZW_CYAN, 0);
+  *slot = (uint8_t)s;
+  switch (cc) {
+    case ZW_OK: return FK_OK;
+    case ZW_DUPLICATE: return FK_ERR_DUPLICATE;
+    case ZW_E_CANCELLED: return FK_ERR_CANCELLED;
+    case ZW_E_USER_TIMEOUT: return FK_ERR_TIMEOUT;
+    default: return FK_ERR_SENSOR;
+  }
+}
+
+static void cfg_delete(void *ctx, uint8_t slot) { (void)ctx; zw_delete(&sensor_io, slot); }
+
+// Removes templates the vault does not know, such as unsaved ones left behind
+// when the cable was pulled.
+static void drop_orphans(const fk_vault_t *v) {
+  uint8_t used[32];
+  if (zw_index(&sensor_io, used) != ZW_OK) return;
+  for (uint16_t s = 0; s < sensor.capacity; s++)
+    if ((used[s >> 3] >> (s & 7) & 1) && fk_finger_by_slot(v, s) < 0) zw_delete(&sensor_io, s);
+}
+
+static usb_mode_t typing_mode(void) {
+  static fk_vault_t v;
+  bool hints = sensor_ok && load(&v) == STORE_OK && (v.options & FK_OPT_HINTS);
+  if (sensor_ok && unlocked && !fk_pass_key_ok(&v, prot_key)) {
+    fk_wipe(prot_key, sizeof prot_key);
+    unlocked = false;
+  }
+  fk_wipe(&v, sizeof v);
+  return hints ? USB_TYPE_HINTS : USB_TYPE;
+}
+
+static void run_config(const fk_vault_t *v) {
+  uint8_t r[FK_REPORT_LEN];
+  uint32_t last = now_ms(), held = 0;
+  const fk_platform_t io = {cfg_send, cfg_entropy, cfg_commit, cfg_reset, cfg_enroll, cfg_delete,
+                            first_setup ? (new_sensor_secret() ? FK_BIND_NOTEPAD : FK_BIND_SERIAL)
+                                        : store_bind_mode(),
+                            NULL};
+  fk_session_begin(&session, &io, v, unlocked ? prot_key : NULL);
+  fk_rx_reset(&rx);
+  led_set(LED_BLUE);
+  ring(ZW_RING_ON, ZW_CYAN, 0);
+  while (boot_pressed()) pause_ms(20);
+  usb_switch(USB_CONFIG);
+
+  while (!session.exit && now_ms() - last < CONFIG_IDLE_MS) {
+    pump();
+    while (usb_config_read(r)) {
+      fk_rx_result_t res = fk_rx_push(&rx, r, sizeof r);
+      if (res == FK_RX_DONE) {
+        fk_session_handle(&session, rx.buf, rx.want);
+        fk_rx_reset(&rx);
+        last = now_ms();
+      }
+    }
+    if (!boot_pressed()) held = 0;
+    else if (!held) held = now_ms();
+    else if (now_ms() - held >= HOLD_CONFIG_MS) break;  // leave without saving
+    pause_ms(5);
+  }
+  pause_ms(100);  // let the last answer reach the page
+  fk_session_end(&session);
+  if (session.unlocked) memcpy(prot_key, session.prot_key, sizeof prot_key);
+  else fk_wipe(prot_key, sizeof prot_key);
+  unlocked = session.unlocked;
+  fk_wipe(r, sizeof r);
+  fk_rx_reset(&rx);
+  fk_wipe(&session, sizeof session);
+  ring_off();
+  led_set(LED_OFF);
+  usb_switch(typing_mode());
+  while (boot_pressed()) pause_ms(20);
+}
+
+// BOOT was held. Requires an enrolled finger unless nothing is stored yet.
+static void request_config(void) {
+  static fk_vault_t v;
+  store_state_t st = sensor_ok ? load(&v) : STORE_FOREIGN;
+  if (st == STORE_EMPTY && sensor_ok) {
+    first_setup = true;
+    if (zw_delete_all(&sensor_io) == ZW_OK && fk_vault_init(&v)) run_config(&v);
+    fk_wipe(&v, sizeof v);
+    return;
+  }
+  first_setup = false;
+  ring(ZW_RING_BREATHE, st == STORE_OK ? ZW_PURPLE : ZW_RED, 0);
+  led_set(LED_BLUE);
+  while (boot_pressed()) pause_ms(20);
+
+  uint32_t t0 = now_ms(), held = 0;
+  bool wipe = false;
+  while (now_ms() - t0 < CONFIG_FINGER_MS || held) {
+    pause_ms(20);
+    if (!boot_pressed()) held = 0;
+    else if (!held) held = now_ms();
+    else if (now_ms() - held >= HOLD_RESET_MS) { wipe = true; break; }
+    if (st == STORE_OK && !held && !locked_out() && sensor_touched()) {
+      if (identify(&v) >= 0) {
+        drop_orphans(&v);
+        run_config(&v);
+        break;
+      }
+      while (sensor_touched()) pause_ms(20);
+      if (!locked_out()) ring(ZW_RING_BREATHE, ZW_PURPLE, 0);
+    }
+  }
+  fk_wipe(&v, sizeof v);
+  if (wipe) {
+    led_set(LED_WHITE_BLINK);
+    wipe_everything();
+    ring(ZW_RING_FLASH, ZW_WHITE, 3);
+    while (boot_pressed()) pause_ms(20);
+    usb_switch(typing_mode());
+  }
+  if (sensor_ok) led_set(LED_OFF);
+  ring_off();
+}
+
+int main(void) {
+  watchdog_enable(8000, true);
+  led_init();
+  sensor_port_init();
+  pause_ms(250);  // the sensor needs 200 ms after power-up
+  for (int i = 0; i < 3 && !sensor_start(); i++) pause_ms(100);
+  usb_start(typing_mode());
+  ring(ZW_RING_FLASH, ZW_BLUE, 1);
+
+  uint32_t held = 0, retry = now_ms(), touch_at = 0;
+  bool handled = false;
+  for (;;) {
+    pause_ms(10);
+    if (!boot_pressed()) held = 0;
+    else if (!held) held = now_ms();
+    else if (now_ms() - held >= HOLD_CONFIG_MS) {
+      request_config();
+      held = 0;
+      handled = true;  // the finger that opened setup must lift first
+    }
+    if (!sensor_ok) {
+      if (now_ms() - retry > 2000) { sensor_start(); retry = now_ms(); }
+      continue;
+    }
+    if (!sensor_touched()) { handled = false; touch_at = 0; continue; }
+    if (!touch_at) touch_at = now_ms();
+    if (!handled && now_ms() - touch_at >= 60) { touch(); handled = true; }
+  }
+}

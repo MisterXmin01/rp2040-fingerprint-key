@@ -1,0 +1,80 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - run: sh .github/get-sdk.sh "$RUNNER_TEMP/sdk" lib/tinyusb lib/mbedtls
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib ninja-build
+      - run: cmake -S . -B build -G Ninja && cmake --build build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: firmware
+          if-no-files-found: error
+          path: |
+            build/fingerprint_key.uf2
+            build/generated/disk.img
+            build/generated/setup.html
+
+  core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - run: sh .github/get-sdk.sh "$RUNNER_TEMP/sdk" lib/mbedtls
+      - run: sh tests/run.sh 30
+
+  page:
+    needs: firmware
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: {node-version: 24}
+      - run: sh .github/get-sdk.sh "$RUNNER_TEMP/sdk" lib/mbedtls
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: firmware, path: build}
+      - run: sh tests/build_host_device.sh build/host_device
+      - run: node tests/page.mjs "$(command -v google-chrome)" build/host_device build/generated/setup.html
+
+  emulate:
+    needs: firmware
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [main, recovery, entropy]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: {node-version: 24}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: firmware, path: build}
+      - run: npm ci --ignore-scripts --prefix tests/emulator
+      - run: curl -fsSL -o build/bootrom.ts https://raw.githubusercontent.com/wokwi/rp2040js/f51207d8992266da29100434d5bd8d0aee61146d/demo/bootrom.ts
+      - run: node tests/emulator/emulate.mjs ${{ matrix.scenario }} build/fingerprint_key.uf2 build/generated/disk.img build/bootrom.ts
+
+  helper:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - shell: cmd
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File helper\context-helper.ps1 -DryRun -Once
