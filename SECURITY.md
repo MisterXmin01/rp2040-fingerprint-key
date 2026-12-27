@@ -15,7 +15,7 @@ Passwords are stored encrypted on the device and never on the PC. Malware on the
 | Someone copies the flash chip | The vault is encrypted. Half of the key material is a random secret inside the sensor. |
 | Someone swaps the sensor for one with their own finger | The vault does not open without the original sensor's secret. |
 | Someone fakes "finger matched" on the data wire | The separate touch wire has to agree. This raises the effort but is not cryptographic. |
-| The focus is in the wrong window | With the [helper](docs/HELPER.md), unknown windows get nothing and typing stops when the window changes. |
+| The cursor is in the wrong place | With the [desktop app](docs/DESKTOP-APP.md), it types only while a password field is selected and stops when that changes. |
 | A stolen device with a vault passphrase | Protected passwords stay encrypted with a key that is not on the device, once it has lost power. |
 
 ## What it does not protect against
@@ -30,7 +30,9 @@ Passwords are stored encrypted on the device and never on the PC. Malware on the
 
 **Being forced or tricked.** A fingerprint is not a secret. It can be copied with effort, and a person can be made to touch a sensor.
 
-**Phishing.** The device types wherever the cursor is, including on a fake website.
+**Phishing.** Without the desktop app, the device types wherever the cursor is, including on a fake website. With the app, a password chosen only for a certain website is not typed on any other.
+
+**A closed desktop app.** If you allow the Windows sign-in password while the app is not running, that one password is typed wherever the cursor is as soon as the app is closed. Store a Windows Hello PIN there, which is useless without your PC.
 
 ## "No passwords stored on the PC"
 
@@ -48,6 +50,12 @@ Three things are outside its control:
 - **Browser extensions** you have allowed to access file URLs can read the page.
 
 A text file on the drive was considered for setup and rejected. Editors keep backups, Windows caches and indexes files, and antivirus tools may upload them.
+
+## The desktop app
+
+It is optional, and the device works without it. It uses the Windows interface for screen readers to learn which kind of field has the cursor, and in which program or website. It never reads what a field contains, has no network code, and sends the device two numbers over a one-way connection.
+
+It lives on the device's read-only drive, so malware on one PC cannot replace it and spread to the next. Installed only for you, it is a normal program in your user folder, and malware running as you could replace it. Installed for all users, it is in *Program Files*, where only administrators can change it. In both cases malware running as you could send the device false information. That could make the device type into the wrong field when you touch it. It could not make it type without your finger or reveal stored passwords.
 
 ## Cryptography
 
@@ -69,7 +77,7 @@ The RP2350 has signed boot and one-time-programmable memory that could close the
 ## Not done yet
 
 - No independent review.
-- No testing on real hardware by the author at version 0.1.0.
+- Only light testing on real hardware.
 
 ## Reporting a problem
 

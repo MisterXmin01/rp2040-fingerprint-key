@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0
+
+- New desktop app: the device types only while a password field is selected, and can choose the password by program or website. It is stored on the device's setup drive and replaces the helper script
+- The ring no longer breathes all the time. It is off by default; effect, colour and time until dark can be set
+- Entries can be marked for user names (normal text fields) and for the Windows sign-in
+- A deleted finger can be enrolled again right away, without saving first
+- The wiring guide shows the real wire colours. **Red is ground on this cable**
+- Works on a first real device
+- Passwords and fingers from 0.1.0 are kept. After you save with 0.2.0, going back to 0.1.0 means setting the device up again
+
 ## 0.1.0
 
 First release. Tested with a simulated sensor and an emulated RP2040, not yet on real hardware.

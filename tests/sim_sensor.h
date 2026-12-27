@@ -6,6 +6,7 @@
 #include "zw111.h"
 
 typedef struct {
+  int search_all;          // ignores the range of a search
   int tmpl[40];            // which person-finger each slot holds, 0 = empty
   int buf[8], image;
   int finger;              // finger on the sensor now, 0 = none
@@ -61,7 +62,8 @@ static void sim_write(void *ctx, const uint8_t *p, size_t len) {
       break;
     case 0x02: s->buf[a[0] & 7] = s->image; sim_reply(s, s->image ? 0 : 0x15, NULL, 0); break;
     case 0x04: {
-      for (slot = 0; slot < 40; slot++)
+      int first = s->search_all ? 0 : a[1] << 8 | a[2], end = s->search_all ? 40 : first + (a[3] << 8 | a[4]);
+      for (slot = first; slot < 40 && slot < end; slot++)
         if (s->tmpl[slot] && s->tmpl[slot] == s->buf[1]) {
           uint8_t d[4] = {0, (uint8_t)slot, 0, 99};
           sim_reply(s, 0, d, 4);

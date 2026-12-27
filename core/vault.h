@@ -8,18 +8,38 @@
 #include "crypto.h"
 #include "fk_config.h"
 
-#define FK_VAULT_VERSION 1
+#define FK_VAULT_VERSION 2           // version 1 still opens; it had no light settings
 #define FK_VAULT_MAGIC   0x314B5046u  // "FPK1"
 
 // Entry flags
 #define FK_ENTRY_ENTER     0x01  // press Enter afterwards
-#define FK_ENTRY_WAKE      0x02  // dismiss the Windows lock screen picture first
+#define FK_ENTRY_WINDOWS   0x02  // Windows sign-in: dismiss the lock screen picture first
 #define FK_ENTRY_PROTECTED 0x04  // secret needs the vault passphrase
-#define FK_ENTRY_FLAGS     0x07
+#define FK_ENTRY_TEXT      0x08  // may also go into fields not marked as password fields
+#define FK_ENTRY_FLAGS     0x0F
 
 // Vault options
-#define FK_OPT_HINTS 0x01        // accept context hints from the optional helper
-#define FK_OPT_FLAGS 0x01
+#define FK_OPT_APP    0x01       // only type where the desktop app says it fits
+#define FK_OPT_SIGNIN 0x02       // Windows sign-in may be typed while the app is not running
+#define FK_OPT_FLAGS  0x03
+
+// What the desktop app reports: a place (0 = none known, 1 = Windows is locked,
+// 2..8 = set up by the user) and the kind of field that has the cursor.
+#define FK_FIELD_NONE     0
+#define FK_FIELD_PASSWORD 1
+#define FK_FIELD_TEXT     2
+#define FK_LOCKED         1
+#define FK_HINT(place, field) ((place) | (field) << 8)
+
+// The sensor's light while nothing is happening.
+enum { FK_LIGHT_OFF, FK_LIGHT_ALWAYS, FK_LIGHT_READY };  // READY: a password field is selected
+enum { FK_LIGHT_STEADY, FK_LIGHT_BREATHE };
+#define FK_LIGHT_SLEEPS 5        // never, 10 s, 1 min, 5 min, 30 min
+typedef struct __attribute__((packed)) {
+  uint8_t show, style;
+  uint8_t color;                 // bit 0 blue, bit 1 green, bit 2 red
+  uint8_t sleep;                 // go dark after this long: index into the list above
+} fk_light_t;
 
 typedef enum {
   FK_OK = 0,
@@ -54,8 +74,7 @@ typedef struct __attribute__((packed)) {
   uint8_t slot;                   // template number inside the sensor
   uint8_t label_len;
   char    label[FK_LABEL_MAX];
-  // map[0] is typed when there is no context information.
-  // map[1..8] is typed when the helper reports that context.
+  // map[0] is the finger's normal password, map[1..8] the one for that place.
   uint8_t map[1 + FK_CONTEXTS];
 } fk_finger_t;
 
@@ -71,6 +90,7 @@ typedef struct __attribute__((packed)) {
   uint8_t prot_check[8];          // recognises the right prot_key
   fk_entry_t  entries[FK_MAX_ENTRIES];
   fk_finger_t fingers[FK_MAX_FINGERS];
+  fk_light_t  light;              // new in version 2
 } fk_vault_t;
 
 // One flash sector.
@@ -100,6 +120,8 @@ typedef struct {
 
 bool fk_vault_init(fk_vault_t *v);
 bool fk_slot_seal(fk_slot_t *s, const fk_vault_t *v, uint32_t seq, const fk_hw_t *hw);
+// For the tests: writes the format of an older firmware.
+bool fk_slot_seal_as(uint8_t version, fk_slot_t *s, const fk_vault_t *v, uint32_t seq, const fk_hw_t *hw);
 bool fk_slot_open(const fk_slot_t *s, const fk_hw_t *hw, fk_vault_t *v);
 bool fk_slot_plausible(const fk_slot_t *s);
 
@@ -135,9 +157,8 @@ int fk_finger_by_slot(const fk_vault_t *v, uint16_t slot);
 uint8_t fk_finger_count(const fk_vault_t *v);
 
 bool fk_label_ok(const char *label, uint8_t len);
+bool fk_light_ok(const fk_light_t *l);
 
 // Which entry may this finger type right now? Returns FK_NONE to type nothing.
-//   hint < 0  no helper, hints disabled, or the last hint has expired
-//   hint = 0  the helper is running but does not recognise the focused window
-//   hint > 0  recognised context
+// hint is FK_HINT(place, field), or negative when the desktop app is not heard.
 uint8_t fk_resolve(const fk_vault_t *v, uint8_t finger, int hint);

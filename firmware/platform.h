@@ -36,11 +36,11 @@ void sensor_port_init(void);
 bool sensor_touched(void);
 
 // usb.c
-typedef enum { USB_TYPE, USB_TYPE_HINTS, USB_CONFIG } usb_mode_t;
+typedef enum { USB_TYPE, USB_TYPE_APP, USB_CONFIG } usb_mode_t;
 void usb_start(usb_mode_t mode);
 void usb_switch(usb_mode_t mode);
 usb_mode_t usb_mode(void);
-int  usb_hint(void);             // context from the helper, or -1
+int  usb_hint(void);             // FK_HINT from the desktop app, or -1
 bool usb_config_read(uint8_t report[64]);
 bool usb_config_write(const uint8_t report[64]);
 

@@ -29,22 +29,28 @@ The blue light on the board now blinks quickly. That is correct: the firmware is
 
 Turn the sensor over so the connector faces you and sits in the **lower half**. Pin 1 is on the left, pin 6 on the right.
 
-Wire colours are not standardised, so go by position. To be sure, measure with a multimeter while nothing is powered: **pin 6 (GND) is connected to the metal ring** around the sensor.
+The usual Hi-Link cable has these colours, from pin 1 to pin 6: **white, blue, green, yellow, black, red**.
+
+> **Careful: red is ground and black is a data line.** That is the opposite of what most people expect. Connecting red to 3V3 would reverse the power and can destroy the sensor.
+
+Other sellers may use other colours, so check that yours match the position. To be sure, measure with a multimeter while nothing is powered: **pin 6 (GND) is connected to the metal ring** around the sensor.
 
 ## 3. Solder six wires
 
 ![Wiring diagram](images/wiring.svg)
 
-| Sensor pin | Name | RP2040-Zero pad | Purpose |
-| --- | --- | --- | --- |
-| 1 | V_SENSOR | **3V3** | Power for touch detection |
-| 2 | TOUCH_OUT | **GP27** | Tells the board a finger is present |
-| 3 | VCC | **3V3** | Power for the sensor |
-| 4 | TX | **GP29** | Data from sensor to board |
-| 5 | RX | **GP28** | Data from board to sensor |
-| 6 | GND | **GND** | Ground |
+| Sensor pin | Wire | Name | RP2040-Zero pad | Purpose |
+| --- | --- | --- | --- | --- |
+| 1 | White | V_SENSOR | **3V3** | Power for touch detection |
+| 2 | Blue | TOUCH_OUT | **GP27** | Tells the board a finger is present |
+| 3 | Green | VCC | **3V3** | Power for the sensor |
+| 4 | Yellow | TX | **GP29** | Data from sensor to board |
+| 5 | Black | RX | **GP28** | Data from board to sensor |
+| 6 | Red | GND | **GND** | Ground |
 
-- Pins 1 and 3 share the 3V3 pad.
+The colours are those documented by the [HLK-ZW-Fingerprint-Sensor](https://github.com/GavinnnTann/HLK-ZW-Fingerprint-Sensor#circuit) project for a sensor of the same family with the same connector.
+
+- Pins 1 and 3 (white and green) share the 3V3 pad.
 - All five pads are next to each other, on the left when the USB port points up.
 - **Do not use the 5V pad.** The sensor allows 3.6 V at most and 5 V will destroy it.
 - TX goes to GP29 and RX to GP28. Data lines cross over: one side's output is the other side's input.
@@ -64,7 +70,7 @@ Plug the device in **without** holding a button.
 
 | Light | Meaning |
 | --- | --- |
-| Sensor ring flashes blue once, board light off | Everything works |
+| Sensor ring flashes blue once, then stays dark; board light off | Everything works |
 | Board light blinks blue quickly | The sensor does not answer: see below |
 
 ## 6. Set it up
@@ -79,11 +85,11 @@ Plug the device in **without** holding a button.
 8. Click **Save to device**, then tap **BOOT** when the page asks for it.
 9. Click **Finish**.
 
-Open Notepad and touch the sensor. If the test password appears correctly, replace it with a real one. Close Notepad without saving.
+Open Notepad and touch the sensor. (If you chose *With the desktop app*, use a password field instead: Notepad is not one.) If the test password appears correctly, replace it with a real one. Close Notepad without saving.
 
 ## If something does not work
 
-**The board light blinks blue quickly.** The sensor does not answer. Check that TX goes to GP29 and RX to GP28 (swapping them is the most common mistake and does no damage), that pins 1 and 3 both have 3.3 V, and that the cable is not the wrong way round.
+**The board light blinks blue quickly.** The sensor does not answer. Check that TX (yellow) goes to GP29 and RX (black) to GP28 (swapping them is the most common mistake and does no damage), that pins 1 and 3 both have 3.3 V, and that the cable is not the wrong way round.
 
 **The ring does not react to a finger, but the board light is off.** Check the TOUCH_OUT wire to GP27.
 

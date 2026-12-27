@@ -47,7 +47,7 @@ static void plat_progress(void *c, zw_stage_t st, uint8_t n, uint8_t total) {
   uint8_t ev[4] = {FK_EV_ENROLL, (uint8_t)st, n, total};
   ((plat_t *)c)->on_send(ev, 4);
 }
-static fk_status_t plat_enroll(void *c, uint8_t *slot) {
+static fk_status_t plat_enroll(void *c, const uint8_t removed[32], uint8_t *slot) {
   plat_t *p = c;
   zw_io_t io = sim_io(&p->sensor);
   zw_params_t prm;
@@ -55,7 +55,7 @@ static fk_status_t plat_enroll(void *c, uint8_t *slot) {
   uint8_t s = 0;
   while (s < 40 && p->sensor.tmpl[s]) s++;
   if (s == 40) return FK_ERR_FULL;
-  zw_enroll_cb_t cb = {plat_progress, NULL, p};
+  zw_enroll_cb_t cb = {plat_progress, NULL, p, removed};
   uint8_t cc = zw_enroll(&io, &prm, s, 60000, &cb);
   *slot = s;
   return cc == ZW_OK ? FK_OK : cc == ZW_DUPLICATE ? FK_ERR_DUPLICATE

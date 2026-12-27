@@ -1,7 +1,7 @@
 // USB identity and traffic.
 //
 // USB_TYPE        one boot keyboard, nothing else
-// USB_TYPE_HINTS  the same keyboard + a receive-only 8-byte hint interface
+// USB_TYPE_APP    the same keyboard + a receive-only 8-byte hint interface
 // USB_CONFIG      config interface + read-only drive, and no keyboard
 //
 // The three have different product IDs because Windows remembers the layout of a
@@ -63,7 +63,7 @@ static const uint8_t cd_config[] = {
 
 uint8_t const *tud_descriptor_configuration_cb(uint8_t index) {
   (void)index;
-  return mode == USB_CONFIG ? cd_config : mode == USB_TYPE_HINTS ? cd_hints : cd_type;
+  return mode == USB_CONFIG ? cd_config : mode == USB_TYPE_APP ? cd_hints : cd_type;
 }
 
 uint8_t const *tud_hid_descriptor_report_cb(uint8_t itf) {
@@ -94,7 +94,7 @@ uint16_t const *tud_descriptor_string_cb(uint8_t index, uint16_t langid) {
 #define QUEUE 8
 static uint8_t rx_q[QUEUE][64];
 static volatile uint8_t rx_head, rx_tail;
-static int hint_ctx;
+static int hint_now;
 static uint32_t hint_at;
 static bool hint_seen;
 
@@ -138,12 +138,12 @@ void tud_hid_set_report_cb(uint8_t itf, uint8_t id, hid_report_type_t type,
     rx_head = next;
   } else if (itf == 0) {
     if (len >= 1) caps_lock_on = (buf[0] & KEYBOARD_LED_CAPSLOCK) != 0;
-  } else if (mode == USB_TYPE_HINTS) {
-    // 'F' 'K' 1 context 0 0 0 0. Anything else is ignored.
-    static const uint8_t zero[4] = {0};
-    if (len == 8 && buf[0] == 'F' && buf[1] == 'K' && buf[2] == 1 &&
-        buf[3] <= FK_CONTEXTS && !memcmp(buf + 4, zero, 4)) {
-      hint_ctx = buf[3];
+  } else if (mode == USB_TYPE_APP) {
+    // 'F' 'K' 2 place field 0 0 0. Anything else is ignored.
+    static const uint8_t zero[3] = {0};
+    if (len == 8 && buf[0] == 'F' && buf[1] == 'K' && buf[2] == 2 &&
+        buf[3] <= FK_CONTEXTS && buf[4] <= FK_FIELD_TEXT && !memcmp(buf + 5, zero, 3)) {
+      hint_now = FK_HINT(buf[3], buf[4]);
       hint_at = now_ms();
       hint_seen = true;
     }
@@ -151,8 +151,8 @@ void tud_hid_set_report_cb(uint8_t itf, uint8_t id, hid_report_type_t type,
 }
 
 int usb_hint(void) {
-  if (mode != USB_TYPE_HINTS || !hint_seen || now_ms() - hint_at > HINT_FRESH_MS) return -1;
-  return hint_ctx;
+  if (mode != USB_TYPE_APP || !hint_seen || now_ms() - hint_at > HINT_FRESH_MS) return -1;
+  return hint_now;
 }
 
 bool usb_config_read(uint8_t r[64]) {

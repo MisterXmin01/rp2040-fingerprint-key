@@ -45,6 +45,9 @@ typedef struct {
   void (*progress)(void *ctx, zw_stage_t stage, uint8_t n, uint8_t total);
   bool (*cancelled)(void *ctx);
   void *ctx;
+  // Optional: one bit per slot that is about to be deleted. A finger found only
+  // there may be enrolled again.
+  const uint8_t *removed;
 } zw_enroll_cb_t;
 
 uint8_t zw_probe(const zw_io_t *io);

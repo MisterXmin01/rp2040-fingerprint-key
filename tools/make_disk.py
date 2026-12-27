@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Packs the setup page into the read-only FAT12 drive the device shows in setup mode.
 
-    python tools/make_disk.py web/config.html OUTPUT_DIR
+    python tools/make_disk.py web/config.html OUTPUT_DIR [FPKEYAPP.EXE]
 
 Writes disk_image.h (for the firmware), setup.html (the exact page, with its
 security policy filled in) and disk.img (for testing).
@@ -18,6 +18,10 @@ README = """Fingerprint Key
 
 Open SETUP.HTM in Microsoft Edge or Google Chrome to set up the device.
 This drive is read-only. It never contains your passwords.
+"""
+APP_README = """
+Optional: FPKEYAPP.EXE installs the desktop app. With it, the device only types
+into password fields. It asks before it installs anything.
 """
 
 
@@ -51,7 +55,7 @@ def build(files):
         root += dirent(name, 0x01, first, len(body))
         data += body.ljust(n * 512, b"\0")
     if len(fat) > SECTORS - 3 or len(fat) > 341:
-        sys.exit("setup page is too large for the drive")
+        sys.exit("the files are too large for the drive")
     fat += [0] * (len(fat) % 2)
     packed = b"".join(struct.pack("<I", a | b << 12)[:3] for a, b in zip(fat[::2], fat[1::2]))
     return boot + packed.ljust(512, b"\0") + root.ljust(512, b"\0") + data
@@ -60,7 +64,14 @@ def build(files):
 def main():
     src, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
     page = pack_page(src)
-    image = build([(b"SETUP   HTM", page), (b"README  TXT", README.replace("\n", "\r\n").encode())])
+    app = pathlib.Path(sys.argv[3]).read_bytes() if len(sys.argv) > 3 else b""
+    readme = README + (APP_README if app else "")
+    files = [(b"SETUP   HTM", page), (b"README  TXT", readme.replace("\n", "\r\n").encode())]
+    if app:
+        if app[:2] != b"MZ":
+            sys.exit("the desktop app is not a Windows program")
+        files.append((b"FPKEYAPPEXE", app))
+    image = build(files)
     out.mkdir(parents=True, exist_ok=True)
     (out / "setup.html").write_bytes(page)
     (out / "disk.img").write_bytes(image.ljust(SECTORS * 512, b"\0"))
@@ -68,7 +79,7 @@ def main():
     (out / "disk_image.h").write_text(
         f"#pragma once\n#include <stdint.h>\n#define DISK_SECTORS {SECTORS}\n"
         f"static const uint8_t disk_image[] = {{\n{rows}\n}};\n", newline="\n")
-    print(f"setup page {len(page)} bytes, drive image {len(image)} bytes")
+    print(f"setup page {len(page)} bytes, desktop app {len(app)} bytes, drive image {len(image)} bytes")
 
 
 if __name__ == "__main__":

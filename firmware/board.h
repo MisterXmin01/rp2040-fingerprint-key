@@ -18,6 +18,7 @@
 #define ENROLL_MS        90000
 #define HINT_FRESH_MS    1500
 #define WAKE_DELAY_MS    1000
+#define BLINK_MS         250   // one on or off phase of a light signal
 
 #define MAX_MISSES       5
 #define LOCKOUT_MS       30000

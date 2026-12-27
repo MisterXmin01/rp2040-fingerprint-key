@@ -20,20 +20,38 @@ static bool root_key(const fk_slot_t *s, const fk_hw_t *hw, uint8_t out[FK_KEY_L
   return ok;
 }
 
+static const fk_light_t default_light = {FK_LIGHT_OFF, FK_LIGHT_BREATHE, 1, 2};
+
+bool fk_light_ok(const fk_light_t *l) {
+  return l->show <= FK_LIGHT_READY && l->style <= FK_LIGHT_BREATHE && l->color >= 1 &&
+         l->color <= 7 && l->sleep < FK_LIGHT_SLEEPS;
+}
+
 bool fk_vault_init(fk_vault_t *v) {
   memset(v, 0, sizeof *v);
+  v->light = default_light;
   return fk_random(v->basic_key, FK_KEY_LEN);
 }
 
 bool fk_slot_plausible(const fk_slot_t *s) {
-  return s->magic == FK_VAULT_MAGIC && s->version == FK_VAULT_VERSION;
+  return s->magic == FK_VAULT_MAGIC && s->version >= 1 && s->version <= FK_VAULT_VERSION;
+}
+
+// Version 1 ended before the light settings.
+static size_t body_len(uint8_t version) {
+  return version == 1 ? offsetof(fk_vault_t, light) : sizeof(fk_vault_t);
 }
 
 bool fk_slot_seal(fk_slot_t *s, const fk_vault_t *v, uint32_t seq, const fk_hw_t *hw) {
+  return fk_slot_seal_as(FK_VAULT_VERSION, s, v, seq, hw);
+}
+
+bool fk_slot_seal_as(uint8_t version, fk_slot_t *s, const fk_vault_t *v, uint32_t seq,
+                     const fk_hw_t *hw) {
   uint8_t key[FK_KEY_LEN];
   memset(s, 0, sizeof *s);
   s->magic = FK_VAULT_MAGIC;
-  s->version = FK_VAULT_VERSION;
+  s->version = version;
   s->bind_mode = hw->bind_mode;
   s->seq = seq;
   // A fresh device key per save means a (key, nonce) pair never repeats, and
@@ -41,7 +59,7 @@ bool fk_slot_seal(fk_slot_t *s, const fk_vault_t *v, uint32_t seq, const fk_hw_t
   bool ok = fk_random(s->dev_key, FK_KEY_LEN) && fk_random(s->nonce, FK_NONCE_LEN) &&
             root_key(s, hw, key) &&
             fk_seal(key, s->nonce, (const uint8_t *)s, SLOT_AD_LEN,
-                    (const uint8_t *)v, sizeof *v, s->ct, s->tag);
+                    (const uint8_t *)v, body_len(version), s->ct, s->tag);
   fk_wipe(key, sizeof key);
   if (!ok) fk_wipe(s, sizeof *s);
   return ok;
@@ -50,7 +68,7 @@ bool fk_slot_seal(fk_slot_t *s, const fk_vault_t *v, uint32_t seq, const fk_hw_t
 // Decrypted data is authenticated, but a firmware bug could still have saved
 // nonsense. Everything used as an index is range-checked before it is trusted.
 static bool sane(const fk_vault_t *v) {
-  if (v->options & ~FK_OPT_FLAGS) return false;
+  if ((v->options & ~FK_OPT_FLAGS) || !fk_light_ok(&v->light)) return false;
   for (int i = 0; i < FK_MAX_ENTRIES; i++) {
     const fk_entry_t *e = &v->entries[i];
     if (e->used > 1 || e->label_len > FK_LABEL_MAX || (e->flags & ~FK_ENTRY_FLAGS)) return false;
@@ -71,8 +89,9 @@ bool fk_slot_open(const fk_slot_t *s, const fk_hw_t *hw, fk_vault_t *v) {
   if (!fk_slot_plausible(s) || s->bind_mode != hw->bind_mode) return false;
   bool ok = root_key(s, hw, key) &&
             fk_open(key, s->nonce, (const uint8_t *)s, SLOT_AD_LEN, s->ct,
-                    sizeof *v, (uint8_t *)v, s->tag);
+                    body_len(s->version), (uint8_t *)v, s->tag);
   fk_wipe(key, sizeof key);
+  if (ok && s->version == 1) v->light = default_light;
   if (ok && !sane(v)) ok = false;
   if (!ok) fk_wipe(v, sizeof *v);
   return ok;
@@ -301,15 +320,20 @@ uint8_t fk_finger_count(const fk_vault_t *v) {
 
 uint8_t fk_resolve(const fk_vault_t *v, uint8_t finger, int hint) {
   if (finger >= FK_MAX_FINGERS || !v->fingers[finger].used) return FK_NONE;
-  const fk_finger_t *f = &v->fingers[finger];
-  if (!(v->options & FK_OPT_HINTS)) hint = -1;
-  if (hint < 0) return f->map[0];
-  if (hint > 0 && hint <= FK_CONTEXTS && f->map[hint] != FK_NONE) return f->map[hint];
+  const uint8_t *map = v->fingers[finger].map;
+  if (!(v->options & FK_OPT_APP)) return map[0];
 
-  // The helper is alive and says this is not a place this finger has a rule
-  // for. If the finger is context-sensitive at all, type nothing: guessing here
-  // is how a master password ends up in a chat window.
-  for (int c = 1; c <= FK_CONTEXTS; c++)
-    if (f->map[c] != FK_NONE) return FK_NONE;
-  return f->map[0];
+  int place = hint < 0 ? FK_LOCKED : hint & 0xFF, field = hint < 0 ? FK_FIELD_NONE : hint >> 8;
+  if (place > FK_CONTEXTS) return FK_NONE;
+  uint8_t e = place && map[place] != FK_NONE ? map[place] : map[0];
+  if (e == FK_NONE) return FK_NONE;
+  bool windows = v->entries[e].flags & FK_ENTRY_WINDOWS;
+
+  // No app: either nobody has signed in since the PC started, or it was closed.
+  if (hint < 0) return windows && (v->options & FK_OPT_SIGNIN) ? e : FK_NONE;
+  if (place == FK_LOCKED) return windows || map[FK_LOCKED] == e ? e : FK_NONE;
+  // The Windows password stays out of everything else unless a rule asks for it.
+  if (windows && (!place || map[place] != e)) return FK_NONE;
+  if (field == FK_FIELD_PASSWORD) return e;
+  return field == FK_FIELD_TEXT && (v->entries[e].flags & FK_ENTRY_TEXT) ? e : FK_NONE;
 }

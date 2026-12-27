@@ -67,6 +67,11 @@ static void test_vault(void) {
   h = hw; h.board_id[3] ^= 1; CHECK(!fk_slot_open(&s, &h, &o));
   h = hw; h.bind_mode = FK_BIND_SERIAL; CHECK(!fk_slot_open(&s, &h, &o));
   t = s; t.bind_mode = FK_BIND_SERIAL; CHECK(!fk_slot_open(&t, &h, &o));
+  // a vault written by firmware 0.1 opens and gets the default light settings
+  fk_slot_seal_as(1, &t, &v, 5, &hw);
+  CHECK(t.version == 1 && fk_slot_open(&t, &hw, &o) && !memcmp(&o, &v, sizeof v) && fk_light_ok(&o.light));
+  t.version = 2; CHECK(!fk_slot_open(&t, &hw, &o));
+  t = s; t.version = 3; CHECK(!fk_slot_open(&t, &hw, &o));
   int opened = 0;
   for (size_t bit = 0; bit < sizeof s * 8; bit += 13) {
     t = s;
@@ -82,7 +87,7 @@ static void test_vault(void) {
   memcpy(o.entries[1].tag, v.entries[0].tag, 16); memcpy(o.entries[1].nonce, v.entries[0].nonce, 12);
   CHECK(fk_entry_read(&o, 1, NULL, out, &len) == FK_ERR_CRYPTO);
   // editing the label keeps the secret
-  CHECK(add(&v, &b, FK_ENTRY_WAKE, "Renamed", NULL, NULL) == FK_OK);
+  CHECK(add(&v, &b, FK_ENTRY_WINDOWS, "Renamed", NULL, NULL) == FK_OK);
   CHECK(fk_entry_read(&v, b, NULL, out, &len) == FK_OK && !memcmp(out, "other-password", 14));
 
   // passphrase
@@ -125,21 +130,35 @@ static void test_vault(void) {
 static void test_resolve(void) {
   static fk_vault_t v;
   fk_vault_init(&v);
-  uint8_t e[3], plain, ctx, only;
-  for (int i = 0; i < 3; i++) { e[i] = FK_NONE; add(&v, &e[i], 0, "e", "p", NULL); }
-  fk_finger_add(&v, 0, "plain", 5, &plain);
-  fk_finger_add(&v, 1, "ctx", 3, &ctx);
-  fk_finger_add(&v, 2, "only", 4, &only);
-  v.fingers[plain].map[0] = e[0];
-  v.fingers[ctx].map[0] = e[0]; v.fingers[ctx].map[1] = e[1]; v.fingers[ctx].map[2] = e[2];
-  v.fingers[only].map[2] = e[2];
-  CHECK(fk_resolve(&v, ctx, 2) == e[0]);  // hints are ignored until enabled
-  v.options = FK_OPT_HINTS;
-  CHECK(fk_resolve(&v, ctx, -1) == e[0] && fk_resolve(&v, ctx, 1) == e[1] && fk_resolve(&v, ctx, 2) == e[2]);
-  CHECK(fk_resolve(&v, ctx, 0) == FK_NONE && fk_resolve(&v, ctx, 3) == FK_NONE);  // unknown place: silence
-  CHECK(fk_resolve(&v, only, -1) == FK_NONE && fk_resolve(&v, only, 1) == FK_NONE && fk_resolve(&v, only, 2) == e[2]);
-  CHECK(fk_resolve(&v, plain, -1) == e[0] && fk_resolve(&v, plain, 0) == e[0] && fk_resolve(&v, plain, 5) == e[0]);
-  CHECK(fk_resolve(&v, 19, 1) == FK_NONE && fk_resolve(&v, 200, 1) == FK_NONE && fk_resolve(&v, ctx, 99) == FK_NONE);
+  enum { PLAIN, WIN, USER, BW };
+  const uint8_t flags[4] = {0, FK_ENTRY_WINDOWS, FK_ENTRY_TEXT, 0};
+  uint8_t e[4], one, win, user, all;
+  for (int i = 0; i < 4; i++) { e[i] = FK_NONE; add(&v, &e[i], flags[i], "e", "p", NULL); }
+  fk_finger_add(&v, 0, "one", 3, &one); fk_finger_add(&v, 1, "win", 3, &win);
+  fk_finger_add(&v, 2, "user", 4, &user); fk_finger_add(&v, 3, "all", 3, &all);
+  v.fingers[one].map[0] = e[PLAIN]; v.fingers[win].map[0] = e[WIN]; v.fingers[user].map[0] = e[USER];
+  v.fingers[all].map[0] = e[PLAIN]; v.fingers[all].map[1] = e[WIN]; v.fingers[all].map[2] = e[BW];
+  const int pw = FK_HINT(0, FK_FIELD_PASSWORD), text = FK_HINT(0, FK_FIELD_TEXT), none = 0;
+  const int locked = FK_HINT(FK_LOCKED, 0), bw = FK_HINT(2, FK_FIELD_PASSWORD), gone = -1;
+
+  // Without the app: always the finger's own password.
+  CHECK(fk_resolve(&v, one, gone) == e[PLAIN] && fk_resolve(&v, all, bw) == e[PLAIN] && fk_resolve(&v, win, none) == e[WIN]);
+
+  v.options = FK_OPT_APP;
+  CHECK(fk_resolve(&v, one, pw) == e[PLAIN] && fk_resolve(&v, one, FK_HINT(5, FK_FIELD_PASSWORD)) == e[PLAIN]);
+  CHECK(fk_resolve(&v, one, none) == FK_NONE && fk_resolve(&v, one, text) == FK_NONE);      // not a password field
+  CHECK(fk_resolve(&v, user, text) == e[USER] && fk_resolve(&v, user, none) == FK_NONE);    // user names go into text fields
+  CHECK(fk_resolve(&v, all, pw) == e[PLAIN] && fk_resolve(&v, all, bw) == e[BW] && fk_resolve(&v, all, locked) == e[WIN]);
+  CHECK(fk_resolve(&v, all, FK_HINT(2, FK_FIELD_TEXT)) == FK_NONE && fk_resolve(&v, all, FK_HINT(2, 0)) == FK_NONE);
+  CHECK(fk_resolve(&v, one, locked) == FK_NONE && fk_resolve(&v, win, locked) == e[WIN]);
+  CHECK(fk_resolve(&v, win, pw) == FK_NONE && fk_resolve(&v, win, bw) == FK_NONE);          // the Windows PIN never reaches a website
+  v.fingers[win].map[3] = e[WIN];
+  CHECK(fk_resolve(&v, win, FK_HINT(3, FK_FIELD_PASSWORD)) == e[WIN]);                      // unless a rule says so
+  // App not running: silence, or only the Windows sign-in when that is allowed.
+  for (uint8_t f = 0; f < 4; f++) CHECK(fk_resolve(&v, f, gone) == FK_NONE);
+  v.options |= FK_OPT_SIGNIN;
+  CHECK(fk_resolve(&v, win, gone) == e[WIN] && fk_resolve(&v, all, gone) == e[WIN] && fk_resolve(&v, one, gone) == FK_NONE);
+  CHECK(fk_resolve(&v, 19, pw) == FK_NONE && fk_resolve(&v, 200, pw) == FK_NONE && fk_resolve(&v, all, FK_HINT(99, 1)) == FK_NONE);
 }
 
 static bool key_is(uint8_t l, uint32_t cp, uint8_t k, uint8_t m) {
@@ -171,7 +190,7 @@ static void test_typer(void) {
   probe_reset(false, 3);  // focus moves away after three key presses
   CHECK(probe_type(0, FK_ENTRY_ENTER, "abcdef", got) == TYPE_ABORTED && !strcmp(got, "04/00 05/00 06/00 "));
   probe_reset(false, -1);
-  CHECK(probe_type(0, FK_ENTRY_WAKE, "a", got) == TYPED && !strcmp(got, "2A/00 04/00 "));
+  CHECK(probe_type(0, FK_ENTRY_WINDOWS, "a", got) == TYPED && !strcmp(got, "2A/00 04/00 "));
 }
 
 static void test_proto(void) {
@@ -204,11 +223,11 @@ static void test_sensor(void) {
   s.hello = 1; CHECK(zw_probe(&io) == ZW_OK); s.hello = 0;  // start-up noise is skipped
   memset(b, 0x5A, 32);
   CHECK(zw_notepad_write(&io, 1, b) == ZW_OK && zw_notepad_read(&io, 1, n) == ZW_OK && !memcmp(b, n, 32));
-  zw_enroll_cb_t cb = {prog, NULL, NULL};
+  zw_enroll_cb_t cb = {prog, NULL, NULL, NULL};
   s.auto_press = 11;
   CHECK(zw_enroll(&io, &p, 4, 60000, &cb) == ZW_OK && s.tmpl[4] == 11 && prompts == 11);
   CHECK(zw_enroll(&io, &p, 5, 60000, &cb) == ZW_DUPLICATE && !s.tmpl[5]);
-  zw_enroll_cb_t stop = {prog, yes, NULL};
+  zw_enroll_cb_t stop = {prog, yes, NULL, NULL};
   s.auto_press = 0; s.finger = 0;
   CHECK(zw_enroll(&io, &p, 5, 60000, &stop) == ZW_E_CANCELLED);
   CHECK(zw_enroll(&io, &p, 5, 300, &cb) == ZW_E_USER_TIMEOUT);
@@ -221,7 +240,9 @@ static void test_sensor(void) {
   s.corrupt = 1; CHECK(zw_match(&io, 40, &slot, &score) == ZW_E_PROTOCOL); s.corrupt = 0;
   s.truncate = 1; CHECK(zw_match(&io, 40, &slot, &score) == ZW_E_TIMEOUT); s.truncate = 0;
   s.silent = 1; CHECK(zw_probe(&io) == ZW_E_TIMEOUT); s.silent = 0;
+  s.search_all = 1;
   CHECK(zw_match(&io, 4, &slot, &score) == ZW_E_PROTOCOL);  // slot outside the searched range
+  s.search_all = 0;
 }
 
 static uint8_t last[FK_TX_MAX], everything[200000];
@@ -253,8 +274,10 @@ static void test_session(void) {
   sim_init(&p.sensor); p.on_send = record;
   fk_platform_t io = plat_io(&p);
   fk_vault_init(&v); fk_session_begin(&S, &io, &v, NULL);
-  CHECK(req("bbx", FK_OP_HELLO, 1, 0) == FK_OK && req("bbx", FK_OP_HELLO, 9, 0) == FK_ERR_ARG);
-  CHECK(req("bb", FK_OP_OPTIONS, 2) == FK_ERR_ARG && req("bbb", FK_OP_OPTIONS, 2, 0) == FK_OK);
+  CHECK(req("bbx", FK_OP_HELLO, 2, 0) == FK_OK && req("bbx", FK_OP_HELLO, 9, 0) == FK_ERR_ARG);
+  CHECK(req("bbb", FK_OP_OPTIONS, 2, 0) == FK_ERR_ARG && req("bbbbbbb", FK_OP_OPTIONS, 2, 1, 1, 1, 4, 3) == FK_OK);
+  CHECK(S.vault.light.color == 4 && S.vault.options == FK_OPT_APP);
+  CHECK(req("bbbbbbb", FK_OP_OPTIONS, 2, 0, 3, 0, 1, 0) == FK_ERR_ARG && req("bbbbbbb", FK_OP_OPTIONS, 2, 0, 0, 0, 0, 0) == FK_ERR_ARG);
   CHECK(req("bbbss", FK_OP_ENTRY_PUT, 255, 1, "Windows", PW) == FK_OK && last[2] == 0);
   CHECK(req("bbbss", FK_OP_ENTRY_PUT, 255, 1, "Bad", "\xE4\xBD\xA0") == FK_ERR_UNTYPEABLE);
   CHECK(req("b", FK_OP_COMMIT) == FK_ERR_ARG);  // no finger yet: would lock the owner out
@@ -283,6 +306,25 @@ static void test_session(void) {
   fk_session_end(&S);
   CHECK(!p.sensor.tmpl[1] && p.sensor.tmpl[0] == 21);
 
+  // a deleted finger can be enrolled again before saving, but only once
+  static fk_vault_t before; before = v;
+  static plat_t kept; kept = p;
+  CHECK(fk_slot_open(&p.flash, &hw, &v));
+  fk_session_begin(&S, &io, &v, NULL);
+  p.sensor.auto_press = 21; p.press_button = 1;
+  CHECK(req("bb", FK_OP_FINGER_DELETE, 0) == FK_OK && req("bs", FK_OP_FINGER_ENROLL, "New") == FK_OK);
+  uint8_t last_new = last[2];
+  CHECK(p.sensor.tmpl[0] == 21 && p.sensor.tmpl[1] == 21);  // the old one stays until saved
+  CHECK(req("bs", FK_OP_FINGER_ENROLL, "Again") == FK_ERR_DUPLICATE);
+  CHECK(req("bb", FK_OP_FINGER_DELETE, last_new) == FK_OK && !p.sensor.tmpl[1]);
+  p.sensor.search_all = 1;  // the same with a sensor that searches everything
+  CHECK(req("bs", FK_OP_FINGER_ENROLL, "New") == FK_OK && p.sensor.tmpl[1] == 21);
+  p.sensor.search_all = 0;
+  CHECK(req("b", FK_OP_COMMIT) == FK_OK && !p.sensor.tmpl[0] && p.sensor.tmpl[1] == 21);
+  CHECK(req("bs", FK_OP_FINGER_ENROLL, "Again") == FK_ERR_DUPLICATE);
+  fk_session_end(&S);
+  p = kept; v = before;
+
   CHECK(fk_slot_open(&p.flash, &hw, &v));
   fk_session_begin(&S, &io, &v, NULL);
   CHECK(!S.unlocked && req("bbbss", FK_OP_ENTRY_PUT, 255, 4, "x", "y") == FK_ERR_LOCKED);
@@ -293,7 +335,7 @@ static void test_session(void) {
   pk[0] ^= 1; fk_session_begin(&S, &io, &v, pk); CHECK(!S.unlocked);  // stale key is dropped
   CHECK(req("bx", FK_OP_PASS_UNLOCK, 5) == FK_OK);
   uint8_t um = FK_NONE; fk_entry_put(&S.vault, &um, 0, "de", 2, (const uint8_t *)"\xC3\xBC", 2, NULL);
-  CHECK(req("bbb", FK_OP_OPTIONS, 0, 0) == FK_ERR_UNTYPEABLE && S.vault.layout == 2);
+  CHECK(req("bbbbbbb", FK_OP_OPTIONS, 0, 0, 0, 0, 1, 0) == FK_ERR_UNTYPEABLE && S.vault.layout == 2);
   CHECK(req("b", FK_OP_FACTORY_RESET) == FK_OK && S.exit && !p.saved && !p.sensor.tmpl[0]);
   CHECK(req("b", 0x5F) == FK_ERR_ARG && last_len == 2);
 

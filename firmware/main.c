@@ -34,9 +34,51 @@ static void ring(zw_ring_t mode, zw_color_t color, uint8_t cycles) {
 }
 static void ring_off(void) { ring(ZW_RING_OFF, ZW_BLUE, 0); }
 
+// Left alone, the sensor falls back to its own breathing light. So blinks are
+// timed here, and the idle light is always set explicitly.
+static fk_light_t light;
+static bool app_mode;
+static uint32_t lit_at, blink_at;
+static uint8_t blink_left;
+static zw_color_t blink_color;
+static int ring_shown = -1;
+
+static void blink_step(void) {
+  if (!blink_left || now_ms() - blink_at < BLINK_MS) return;
+  blink_at = now_ms();
+  ring(blink_left & 1 ? ZW_RING_OFF : ZW_RING_ON, blink_color, 0);
+  blink_left--;
+  ring_shown = -1;
+}
+
+static void blink(zw_color_t color, uint8_t times) {
+  blink_color = color;
+  blink_left = (uint8_t)(2 * times);
+  blink_at = now_ms() - BLINK_MS;
+  blink_step();
+}
+
+static void idle_light(void) {
+  static const uint32_t sleeps[FK_LIGHT_SLEEPS] = {0, 10, 60, 300, 1800};
+  static bool was_ready;
+  if (!sensor_ok || blink_left) return;
+  int h = app_mode ? usb_hint() : -1;
+  bool ready = h >= 0 && ((h & 0xFF) == FK_LOCKED || h >> 8 == FK_FIELD_PASSWORD);
+  if (ready && !was_ready) lit_at = now_ms();
+  was_ready = ready;
+  bool on = light.show == FK_LIGHT_ALWAYS || (light.show == FK_LIGHT_READY && ready);
+  if (tud_suspended() || (light.sleep && now_ms() - lit_at >= sleeps[light.sleep] * 1000)) on = false;
+  int want = on ? light.style << 4 | light.color : 0;
+  if (want == ring_shown) return;
+  if (!on) ring_off();
+  else ring(light.style == FK_LIGHT_BREATHE ? ZW_RING_BREATHE : ZW_RING_ON, light.color, 0);
+  ring_shown = want;
+}
+
 static bool sensor_start(void) {
   sensor_ok = zw_probe(&sensor_io) == ZW_OK && zw_read_params(&sensor_io, &sensor) == ZW_OK;
   led_set(sensor_ok ? LED_OFF : LED_BLUE_FAST);
+  ring_shown = -1;
   return sensor_ok;
 }
 
@@ -78,7 +120,7 @@ static store_state_t load(fk_vault_t *v) {
 static bool locked_out(void) { return locked_for && now_ms() - locked_from < locked_for; }
 
 static void miss(void) {
-  ring(ZW_RING_FLASH, ZW_RED, 2);
+  blink(ZW_RED, 2);
   if (++misses < MAX_MISSES) return;
   misses = 0;
   locked_from = now_ms();
@@ -99,33 +141,33 @@ static int identify(const fk_vault_t *v) {
   // Only a clean read that matched nobody counts against the limit.
   if (cc == ZW_OK || cc == ZW_NOT_FOUND || cc == ZW_DB_EMPTY) miss();
   else if (cc == ZW_E_TIMEOUT) sensor_start();
-  else ring(ZW_RING_FLASH, ZW_YELLOW, 1);  // smudged or lifted too early
+  else blink(ZW_YELLOW, 1);  // smudged or lifted too early
   return -1;
 }
 
 static void touch(void) {
   static fk_vault_t v;
   uint8_t secret[FK_SECRET_MAX], len = 0;
-  if (locked_out()) { ring(ZW_RING_FLASH, ZW_RED, 3); return; }
+  if (locked_out()) { blink(ZW_RED, 3); return; }
   store_state_t st = load(&v);
-  if (st == STORE_FOREIGN) ring(ZW_RING_FLASH, ZW_RED, 5);
+  if (st == STORE_FOREIGN) blink(ZW_RED, 5);
   if (st == STORE_OK) {
     int f = identify(&v);
     if (f >= 0 && tud_suspended()) {
       tud_remote_wakeup();  // wake the PC; touch again to type
-      ring(ZW_RING_FLASH, ZW_BLUE, 1);
+      blink(ZW_BLUE, 1);
     } else if (f >= 0) {
-      int hint = (v.options & FK_OPT_HINTS) ? usb_hint() : -1;
+      int hint = (v.options & FK_OPT_APP) ? usb_hint() : -1;
       uint8_t e = fk_resolve(&v, (uint8_t)f, hint);
       fk_status_t rs = e == FK_NONE ? FK_ERR_NOT_FOUND
                                     : fk_entry_read(&v, e, unlocked ? prot_key : NULL, secret, &len);
       if (rs == FK_OK) {
         type_result_t t = type_secret(v.layout, v.entries[e].flags, secret, len, hint);
-        ring(ZW_RING_FLASH, t == TYPED ? ZW_GREEN : ZW_YELLOW, t == TYPED ? 1 : 3);
+        blink(t == TYPED ? ZW_GREEN : ZW_YELLOW, t == TYPED ? 1 : 3);
       } else if (rs == FK_ERR_LOCKED) {
-        ring(ZW_RING_FLASH, ZW_PURPLE, 3);
+        blink(ZW_PURPLE, 3);
       } else {
-        ring(ZW_RING_FLASH, ZW_YELLOW, 2);
+        blink(ZW_YELLOW, 2);
       }
     }
   }
@@ -226,14 +268,14 @@ static void enroll_progress(void *ctx, zw_stage_t stage, uint8_t n, uint8_t tota
   cfg_send(NULL, ev, sizeof ev);
 }
 
-static fk_status_t cfg_enroll(void *ctx, uint8_t *slot) {
+static fk_status_t cfg_enroll(void *ctx, const uint8_t removed[32], uint8_t *slot) {
   (void)ctx;
   uint8_t used[32];
   if (zw_index(&sensor_io, used) != ZW_OK) return FK_ERR_SENSOR;
   uint16_t s = 0;
   while (s < sensor.capacity && (used[s >> 3] >> (s & 7) & 1)) s++;
   if (s == sensor.capacity) return FK_ERR_FULL;
-  const zw_enroll_cb_t cb = {enroll_progress, cfg_cancelled, NULL};
+  const zw_enroll_cb_t cb = {enroll_progress, cfg_cancelled, NULL, removed};
   cancel_seen = false;
   uint8_t cc = zw_enroll(&sensor_io, &sensor, s, ENROLL_MS, &cb);
   ring(ZW_RING_ON, ZW_CYAN, 0);
@@ -260,13 +302,19 @@ static void drop_orphans(const fk_vault_t *v) {
 
 static usb_mode_t typing_mode(void) {
   static fk_vault_t v;
-  bool hints = sensor_ok && load(&v) == STORE_OK && (v.options & FK_OPT_HINTS);
+  memset(&light, 0, sizeof light);  // dark
+  app_mode = false;
+  if (sensor_ok && load(&v) == STORE_OK) {
+    light = v.light;
+    app_mode = v.options & FK_OPT_APP;
+  }
+  lit_at = now_ms();
   if (sensor_ok && unlocked && !fk_pass_key_ok(&v, prot_key)) {
     fk_wipe(prot_key, sizeof prot_key);
     unlocked = false;
   }
   fk_wipe(&v, sizeof v);
-  return hints ? USB_TYPE_HINTS : USB_TYPE;
+  return app_mode ? USB_TYPE_APP : USB_TYPE;
 }
 
 static void run_config(const fk_vault_t *v) {
@@ -306,6 +354,7 @@ static void run_config(const fk_vault_t *v) {
   fk_wipe(r, sizeof r);
   fk_rx_reset(&rx);
   fk_wipe(&session, sizeof session);
+  ring_shown = -1;
   ring_off();
   led_set(LED_OFF);
   usb_switch(typing_mode());
@@ -328,9 +377,14 @@ static void request_config(void) {
   while (boot_pressed()) pause_ms(20);
 
   uint32_t t0 = now_ms(), held = 0;
-  bool wipe = false;
+  bool wipe = false, blinked = false;
   while (now_ms() - t0 < CONFIG_FINGER_MS || held) {
     pause_ms(20);
+    blink_step();
+    if (blinked && !blink_left && !locked_out()) {
+      ring(ZW_RING_BREATHE, ZW_PURPLE, 0);
+      blinked = false;
+    }
     if (!boot_pressed()) held = 0;
     else if (!held) held = now_ms();
     else if (now_ms() - held >= HOLD_RESET_MS) { wipe = true; break; }
@@ -340,20 +394,20 @@ static void request_config(void) {
         run_config(&v);
         break;
       }
-      while (sensor_touched()) pause_ms(20);
-      if (!locked_out()) ring(ZW_RING_BREATHE, ZW_PURPLE, 0);
+      blinked = true;
+      while (sensor_touched()) { pause_ms(20); blink_step(); }
     }
   }
   fk_wipe(&v, sizeof v);
   if (wipe) {
     led_set(LED_WHITE_BLINK);
     wipe_everything();
-    ring(ZW_RING_FLASH, ZW_WHITE, 3);
-    while (boot_pressed()) pause_ms(20);
+    blink(ZW_WHITE, 3);
+    while (boot_pressed()) { pause_ms(20); blink_step(); }
     usb_switch(typing_mode());
   }
   if (sensor_ok) led_set(LED_OFF);
-  ring_off();
+  ring_shown = -1;
 }
 
 int main(void) {
@@ -363,12 +417,14 @@ int main(void) {
   pause_ms(250);  // the sensor needs 200 ms after power-up
   for (int i = 0; i < 3 && !sensor_start(); i++) pause_ms(100);
   usb_start(typing_mode());
-  ring(ZW_RING_FLASH, ZW_BLUE, 1);
+  blink(ZW_BLUE, 1);
 
   uint32_t held = 0, retry = now_ms(), touch_at = 0;
   bool handled = false;
   for (;;) {
     pause_ms(10);
+    blink_step();
+    idle_light();
     if (!boot_pressed()) held = 0;
     else if (!held) held = now_ms();
     else if (now_ms() - held >= HOLD_CONFIG_MS) {
@@ -382,6 +438,12 @@ int main(void) {
     }
     if (!sensor_touched()) { handled = false; touch_at = 0; continue; }
     if (!touch_at) touch_at = now_ms();
-    if (!handled && now_ms() - touch_at >= 60) { touch(); handled = true; }
+    if (!handled && now_ms() - touch_at >= 60) {
+      blink_left = 0;
+      ring_shown = -1;  // reading a finger may change the light
+      touch();
+      handled = true;
+      lit_at = now_ms();
+    }
   }
 }

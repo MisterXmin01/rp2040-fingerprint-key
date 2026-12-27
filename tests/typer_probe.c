@@ -13,7 +13,7 @@ static uint32_t t;
 uint32_t now_ms(void) { return t; }
 void pump(void) { t++; }
 void pause_ms(uint32_t ms) { t += ms; }
-usb_mode_t usb_mode(void) { return USB_TYPE_HINTS; }
+usb_mode_t usb_mode(void) { return USB_TYPE_APP; }
 int usb_hint(void) { return move_after >= 0 && presses >= move_after ? 0 : hint; }
 bool tud_hid_n_ready(uint8_t i) { (void)i; return true; }
 bool tud_mounted(void) { return true; }

@@ -101,10 +101,11 @@ try {
   await until(`passText.textContent.startsWith("Unlocked")`, "passphrase set");
   await click("#addEntry"); await type("#eLabel", "Bitwarden"); await type("#eSecret", MASTER); await js(`eProt.checked = true`); await click("#eOk");
   await until(`document.querySelectorAll("#entries li").length === 2`, "protected entry");
-  await js(`(h => { h.checked = true; h.onchange(); })(document.querySelector("#hints"))`);
-  await until(`fingers.textContent.includes("Without helper")`, "hints on");
+  await js(`modeApp.checked = true, modeApp.onchange(), lShow.value = "2", lShow.onchange(), 0`);
+  await until(`fingers.textContent.includes("Password fields:") && state.light[0] === 2 && state.options === 3`, "app mode on");
+  check("app mode and light settings are stored", await js(`signin.checked && !signinRow.hidden && !lMore.hidden`));
   await js(`document.querySelector("#fingers button").click()`); await js(`m2.value = "1"`);
-  await shot("3-finger"); await click("#fOk"); await until(`fingers.textContent.includes("Bitwarden app: Bitwarden")`, "context rule");
+  await shot("3-finger"); await click("#fOk"); await until(`fingers.textContent.includes("Bitwarden: Bitwarden")`, "context rule");
   await shot("4-overview");
   await cdp("Emulation.setEmulatedMedia", {features: [{name: "prefers-color-scheme", value: "dark"}]}); await shot("5-dark");
   await click("#save"); await until(`document.querySelector("#status").textContent === "Everything is saved"`, "save 2");

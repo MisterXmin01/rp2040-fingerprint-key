@@ -11,11 +11,19 @@ pico_sdk_init()
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(GEN ${CMAKE_CURRENT_BINARY_DIR}/generated)
 file(MAKE_DIRECTORY ${GEN})
+# The desktop app is built on Windows by desktop/build.ps1. Without it, the setup
+# drive only holds the setup page.
+set(FK_APP "${CMAKE_CURRENT_LIST_DIR}/desktop/build/FPKEYAPP.EXE" CACHE FILEPATH "Desktop app to put on the setup drive")
+if(EXISTS "${FK_APP}")
+  set(APP_FILE "${FK_APP}")
+else()
+  message(WARNING "No desktop app at ${FK_APP}: the setup drive will not offer it")
+endif()
 add_custom_command(
   OUTPUT ${GEN}/disk_image.h
   COMMAND Python3::Interpreter ${CMAKE_CURRENT_LIST_DIR}/tools/make_disk.py
-          ${CMAKE_CURRENT_LIST_DIR}/web/config.html ${GEN}
-  DEPENDS web/config.html tools/make_disk.py
+          ${CMAKE_CURRENT_LIST_DIR}/web/config.html ${GEN} ${APP_FILE}
+  DEPENDS web/config.html tools/make_disk.py ${APP_FILE}
   COMMENT "Packing the setup page")
 add_custom_target(disk DEPENDS ${GEN}/disk_image.h)
 

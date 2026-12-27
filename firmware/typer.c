@@ -26,7 +26,7 @@ type_result_t type_secret(uint8_t layout, uint8_t flags, const uint8_t *text, ui
   if (!fk_typeable(layout, text, len)) return TYPE_BAD_CHAR;
 
   bool ok = true;
-  if (flags & FK_ENTRY_WAKE) {
+  if (flags & FK_ENTRY_WINDOWS) {
     ok = stroke(0, HID_KEY_BACKSPACE);  // dismisses the lock screen picture
     pause_ms(WAKE_DELAY_MS);
   }
@@ -36,7 +36,7 @@ type_result_t type_secret(uint8_t layout, uint8_t flags, const uint8_t *text, ui
   const uint8_t *p = text, *end = text + len;
   bool moved = false;
   while (ok && p < end) {
-    // If the helper says the focus has moved, stop at once.
+    // If the desktop app says the focus has moved, stop at once.
     if (hint >= 0 && usb_hint() != hint) { moved = true; break; }
     uint32_t cp;
     const fk_key_t *k = fk_utf8_next(&p, end, &cp) ? fk_key_for(layout, cp) : NULL;

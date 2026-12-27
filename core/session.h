@@ -7,7 +7,7 @@
 #include "vault.h"
 #include "zw111.h"
 
-#define FK_PROTO_VERSION 1
+#define FK_PROTO_VERSION 2
 
 enum {
   FK_OP_HELLO = 0x01, FK_OP_STATE = 0x02,
@@ -31,7 +31,8 @@ typedef struct {
   // Waits for a long BOOT press, then erases everything.
   fk_status_t (*factory_reset)(void *ctx);
   // Enrols into a free sensor slot and reports which one.
-  fk_status_t (*enroll)(void *ctx, uint8_t *slot);
+  // removed: one bit per sensor slot that will be deleted when saving.
+  fk_status_t (*enroll)(void *ctx, const uint8_t removed[32], uint8_t *slot);
   void (*delete_template)(void *ctx, uint8_t slot);
   uint8_t bind_mode;
   void *ctx;

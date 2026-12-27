@@ -41,7 +41,7 @@ class Sensor {  // see tests/sim_sensor.h for the same model in C
       case 0x01: if (this.auto) this.finger = this.n++ % 2 ? 0 : this.auto; this.image = this.finger; return this.reply(this.finger ? 0 : 2);
       case 0x29: if (this.auto) this.finger = this.auto; this.image = this.finger; return this.reply(this.finger ? 0 : 2);
       case 0x02: this.buf[a[0]] = this.image; return this.reply(0);
-      case 0x04: { const i = this.t.findIndex(x => x && x === this.buf[1]); return i < 0 ? this.reply(9, [0, 0, 0, 0]) : this.reply(0, [0, i, 0, 80]); }
+      case 0x04: { const from = a[1] << 8 | a[2], to = from + (a[3] << 8 | a[4]), i = this.t.findIndex((x, n) => x && x === this.buf[1] && n >= from && n < to); return i < 0 ? this.reply(9, [0, 0, 0, 0]) : this.reply(0, [0, i, 0, 80]); }
       case 0x05: return this.reply([2, 3, 4, 5, 6].every(i => this.buf[i] === this.buf[1]) ? 0 : 10);
       case 0x06: this.t[a[1] << 8 | a[2]] = this.buf[1]; return this.reply(0);
       case 0x0C: this.t[a[0] << 8 | a[1]] = 0; return this.reply(0);
@@ -51,7 +51,8 @@ class Sensor {  // see tests/sim_sensor.h for the same model in C
       case 0x19: return this.reply(0, [...this.note[a[0]]]);
       case 0x1F: { const m = new Uint8Array(32); this.t.forEach((x, i) => { if (x) m[i >> 3] |= 1 << (i & 7); }); return this.reply(0, [...m]); }
       case 0x34: return this.reply(0, [...this.serial]);
-      case 0x13: case 0x3C: return this.reply(0);
+      case 0x3C: this.ring = a[0] === 4 ? 0 : a[1]; return this.reply(0);
+      case 0x13: return this.reply(0);
       default: return this.reply(1);
     }
   }
@@ -168,7 +169,7 @@ class Board {
   touch(finger, ms = 1500) {
     this.in[1] = [];
     this.sensor.finger = finger; this.mcu.gpio[27].setInputValue(true);
-    this.run(ms);
+    for (let t = 0; t < ms; t += 400) { if (this.hinting) this.hinting(); this.run(Math.min(400, ms - t)); }
     this.sensor.finger = 0; this.mcu.gpio[27].setInputValue(false);
     this.run(100);
     return this.in[1].filter(r => r[0] || r[2]).map(r => hex([r[0], r[2]])).join(" ");
@@ -221,9 +222,9 @@ function saveWithButton(b, press = true) {
 }
 function provision(b) {
   if (!openSetup(b)) throw new Error("setup mode did not start");
-  const hello = b.call(0x01, 1, Array.from({length: 32}, (_, i) => i));
+  const hello = b.call(0x01, 2, Array.from({length: 32}, (_, i) => i));
   if (hello[1]) throw new Error("hello failed");
-  const st = [b.call(0x30, 2, 0)[1], b.call(0x10, 255, 1, text("Windows"), text(PASSWORD))[1]];
+  const st = [b.call(0x30, 2, 0, 0, 0, 1, 0)[1], b.call(0x10, 255, 1, text("Windows"), text(PASSWORD))[1]];
   b.sensor.auto = 501;
   b.request(0x20, text("Index"));
   const enrolled = b.answer(0xA0, 8000);
@@ -288,12 +289,23 @@ function recoveryScenario() {
   b.enumerate();
   provision(b);
   check("saved", saveWithButton(b)?.[1] === 0);
-  b.call(0x30, 2, 1);  // switch on window hints
+  b.call(0x30, 2, 1, 2, 0, 4, 0);  // app mode, light only while a password field is selected
   check("saved again", saveWithButton(b)?.[1] === 0);
   b.call(0x41);
-  check("hints add a receive-only interface", b.enumerate() && b.pid === 2 && b.interfaces.join() === "3/1/1,3/0/0", `${b.pid} ${b.interfaces}`);
-  b.control(0x21, 9, 0x0200, 1, 8, [0x46, 0x4B, 1, 2, 0, 0, 0, 0]);
-  check("a finger without window rules still types", b.touch(501) === TYPED);
+  check("app mode adds a receive-only interface", b.enumerate() && b.pid === 2 && b.interfaces.join() === "3/1/1,3/0/0", `${b.pid} ${b.interfaces}`);
+  const hint = (place, field) => b.control(0x21, 9, 0x0200, 1, 8, [0x46, 0x4B, 2, place, field, 0, 0, 0]);
+  check("types nothing while the app is not heard", b.touch(501) === "");
+  hint(0, 0);
+  check("types nothing outside a password field", b.touch(501) === "");
+  hint(0, 2);
+  check("types nothing into a text field", b.touch(501) === "");
+  hint(0, 0); b.run(1400);
+  check("the ring is dark outside password fields", sensor.ring === 0, sensor.ring);
+  hint(0, 1); b.run(100);
+  check("the ring lights up at a password field", sensor.ring === 4, sensor.ring);
+  b.hinting = () => hint(0, 1);
+  check("types into a password field", b.touch(501) === TYPED, b.in[1]?.map(hex).join(" "));
+  b.hinting = null;
   b.boot(true); b.run(3200); b.boot(false);
   sensor.finger = 777; b.mcu.gpio[27].setInputValue(true); b.run(1200);
   sensor.finger = 0; b.mcu.gpio[27].setInputValue(false); b.run(200);

@@ -2,7 +2,7 @@
 
 ## Typing a password
 
-Click into the password field, then touch the sensor. The device types wherever the cursor is, so **look before you touch**.
+Click into the password field, then touch the sensor. Without the [desktop app](DESKTOP-APP.md) the device types wherever the cursor is, so **look before you touch**. With the app it types only while a password field is selected.
 
 If the PC is asleep, the first touch wakes it and the second one types.
 
@@ -20,13 +20,15 @@ Only open setup on a PC you trust. The password you enter passes through that PC
 
 Every finger has its own setting. You can give each password its own finger, let several fingers type the same one, or leave a finger set to *Nothing* and use it only to open setup.
 
-To choose by window instead, see the [optional helper](HELPER.md).
+To choose by program or website instead, use the [desktop app](DESKTOP-APP.md).
 
 ## Password options
 
 **Press Enter afterwards** submits the password. Leave it off for a Windows PIN, which Windows accepts as soon as the last digit is typed.
 
-**Windows lock screen: dismiss the picture first** is for the Windows sign-in entry. The device presses Backspace to dismiss the picture, waits one second and then types.
+**This is my Windows sign-in** is for your Windows password or PIN. The device presses Backspace to dismiss the lock screen picture, waits one second and then types. With the desktop app, this password is typed only on the lock screen.
+
+**Also type into normal text fields** appears when you use the desktop app. It is for user names, and for programs that do not mark their password field.
 
 **Protect with the vault passphrase** keeps the password unreadable even if the device is stolen. See below.
 
@@ -56,8 +58,8 @@ Choose at least five random words. If you forget the passphrase, the protected p
 | Red, three times | Too many failed attempts: wait 30 seconds, longer each time |
 | Red, five times | Vault cannot be opened: different sensor or bad connection |
 | Yellow, once | Unclear reading: touch again and hold a little longer |
-| Yellow, twice | Nothing is assigned to this finger here |
-| Yellow, three times | Typing stopped because the window changed or USB is not ready |
+| Yellow, twice | Nothing to type here: no password field is selected, the desktop app is not running, or nothing is assigned |
+| Yellow, three times | Typing stopped because the selected field changed or USB is not ready |
 | Purple, three times | Locked by the vault passphrase |
 | Purple, breathing | Waiting for an enrolled finger to open setup |
 | Cyan | Setup is open |
@@ -69,6 +71,18 @@ Choose at least five random words. If you forget the passphrase, the protected p
 | Blue | Setup |
 | White, blinking | Press BOOT |
 | Blue, blinking quickly | Sensor does not answer |
+
+### While nothing happens
+
+Under **Light** in setup you choose whether the ring is off, always on, or lit only while a password field is selected (needs the desktop app). You can also set the effect, the colour, and after how long it goes dark. It is off by default. The sensor has no brightness setting.
+
+A dark ring does not mean the sensor is off. It has a touch detector that is always powered, and a touch wakes it. While the PC sleeps the ring is always dark.
+
+## Can it be a Windows Hello fingerprint reader?
+
+Not realistically. Windows Hello talks to a fingerprint reader through a driver written for that reader, and there is none for this sensor. Writing one is a large project of its own, and it would have to be signed with a certificate that Windows trusts. PCs with Enhanced Sign-in Security go further: they only accept sensors that had a Microsoft certificate built in at the factory.
+
+Typing your Windows Hello **PIN** on the lock screen gives the same result: one touch and you are in.
 
 ## Erasing everything
 

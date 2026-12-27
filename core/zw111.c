@@ -129,13 +129,33 @@ static uint8_t gen_char(const zw_io_t *io, uint8_t buffer) {
   return exchange(io, INS_GEN_CHAR, &buffer, 1, NULL, 0, 2000);
 }
 
-static uint8_t search(const zw_io_t *io, uint16_t capacity, uint16_t *slot, uint16_t *score) {
-  uint8_t p[5] = {1, 0, 0, (uint8_t)(capacity >> 8), (uint8_t)capacity}, d[4];
+static uint8_t search(const zw_io_t *io, uint16_t first, uint16_t count, uint16_t *slot, uint16_t *score) {
+  uint8_t p[5] = {1, (uint8_t)(first >> 8), (uint8_t)first, (uint8_t)(count >> 8), (uint8_t)count}, d[4];
   uint8_t cc = exchange(io, INS_SEARCH, p, sizeof p, d, sizeof d, 3000);
   if (cc != ZW_OK) return cc;
   *slot = (uint16_t)(d[0] << 8 | d[1]);
   *score = (uint16_t)(d[2] << 8 | d[3]);
-  return *slot < capacity ? ZW_OK : ZW_E_PROTOCOL;
+  return *slot >= first && *slot < first + count ? ZW_OK : ZW_E_PROTOCOL;
+}
+
+static bool is_removed(const zw_enroll_cb_t *cb, uint16_t slot) {
+  return cb->removed && slot < 256 && (cb->removed[slot >> 3] >> (slot & 7) & 1);
+}
+
+// One finger enrolled twice would make the choice of password ambiguous. A search
+// reports one match only, so the slots about to be deleted are left out: they
+// could hide a second match.
+static uint8_t find_duplicate(const zw_io_t *io, uint16_t capacity, const zw_enroll_cb_t *cb) {
+  uint16_t end, score;
+  for (uint16_t first = 0; first < capacity; first = end) {
+    for (end = first; end < capacity && !is_removed(cb, end); end++) {}
+    if (end == first) { end++; continue; }
+    uint16_t s = 0xFFFF;
+    uint8_t cc = search(io, first, end - first, &s, &score);
+    if (cc == ZW_E_PROTOCOL && is_removed(cb, s)) continue;  // sensor searched everything
+    if (cc != ZW_NOT_FOUND) return cc;
+  }
+  return ZW_NOT_FOUND;
 }
 
 uint8_t zw_match(const zw_io_t *io, uint16_t capacity, uint16_t *slot, uint16_t *score) {
@@ -144,7 +164,7 @@ uint8_t zw_match(const zw_io_t *io, uint16_t capacity, uint16_t *slot, uint16_t 
   if (!touching(io)) return ZW_E_NO_TOUCH;
   uint8_t cc = simple(io, INS_GET_IMAGE, 1000);
   if (cc == ZW_OK) cc = gen_char(io, 1);
-  if (cc == ZW_OK) cc = search(io, capacity, slot, score);
+  if (cc == ZW_OK) cc = search(io, 0, capacity, slot, score);
   if (cc == ZW_OK && !touching(io)) return ZW_E_NO_TOUCH;
   return cc;
 }
@@ -181,9 +201,7 @@ uint8_t zw_enroll(const zw_io_t *io, const zw_params_t *p, uint16_t slot,
       ask = ZW_STAGE_RETRY;  // smudged or partial press
     }
     if (n == 1) {
-      // One finger enrolled twice would make the choice of password ambiguous.
-      uint16_t s, score;
-      cc = search(io, p->capacity, &s, &score);
+      cc = find_duplicate(io, p->capacity, cb);
       if (cc == ZW_OK) return ZW_DUPLICATE;
       if (link_fault(cc)) return cc;
     }

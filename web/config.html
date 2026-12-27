@@ -69,7 +69,27 @@ dialog::backdrop{background:#0008}
       <label for="layout">Keyboard layout of the PC</label>
       <select id="layout"></select>
       <p class="soft">Must match the layout Windows uses, including on the sign-in screen.</p>
-      <label class="check"><input type="checkbox" id="hints"><span>Choose the password by window<br><span class="soft">Needs the optional helper script on the PC. Leave this off if you do not use it.</span></span></label>
+    </section>
+    <section>
+      <h2>When it types</h2>
+      <label class="check"><input type="radio" name="mode" id="modeAny"><span>Without the desktop app<br><span class="soft">Types wherever the cursor is, on any PC.</span></span></label>
+      <label class="check"><input type="radio" name="mode" id="modeApp"><span>With the desktop app<br><span class="soft">Types only while a password field is selected, and can pick the password by program or website. To install the app, open <strong>FPKEYAPP.EXE</strong> on the FPKEY SETUP drive.</span></span></label>
+      <label class="check" id="signinRow"><input type="checkbox" id="signin"><span>Allow the Windows sign-in password while the app is not running<br><span class="soft">Needed to sign in after a restart, because the app only starts after that. If you quit the app, that one password is typed wherever the cursor is.</span></span></label>
+    </section>
+    <section>
+      <h2>Light</h2>
+      <p class="soft">What the ring does while nothing happens. It still signals results, and touching the sensor always works, even when it is dark.</p>
+      <label for="lShow">Lit</label>
+      <select id="lShow"><option value="0">Never</option><option value="1">Always</option><option value="2">Only while a password field is selected (needs the desktop app)</option></select>
+      <div id="lMore">
+        <label for="lStyle">Effect</label>
+        <select id="lStyle"><option value="0">Steady</option><option value="1">Breathing</option></select>
+        <label for="lColor">Colour</label>
+        <select id="lColor"><option value="1">Blue</option><option value="2">Green</option><option value="3">Cyan</option><option value="4">Red</option><option value="5">Purple</option><option value="6">Yellow</option><option value="7">White</option></select>
+        <label for="lSleep">Go dark after</label>
+        <select id="lSleep"><option value="1">10 seconds</option><option value="2">1 minute</option><option value="3">5 minutes</option><option value="4">30 minutes</option><option value="0">Never</option></select>
+        <p class="soft">A touch wakes the light. It is always dark while the PC sleeps.</p>
+      </div>
     </section>
     <section>
       <div class="head"><h2>Vault passphrase</h2><div class="pair" id="passButtons"></div></div>
@@ -91,7 +111,8 @@ dialog::backdrop{background:#0008}
   <div class="pair"><input type="text" id="eSecret" class="secret" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" writingsuggestions="false" data-bwignore="true" data-1p-ignore data-lpignore="true"><button id="eShow" aria-pressed="false">Show</button></div>
   <p class="soft" id="eKeep">Leave empty to keep the stored one. Type it by hand: pasting leaves a copy in the clipboard history.</p>
   <label class="check"><input type="checkbox" id="eEnter"><span>Press Enter afterwards</span></label>
-  <label class="check"><input type="checkbox" id="eWake"><span>Windows lock screen: dismiss the picture first</span></label>
+  <label class="check"><input type="checkbox" id="eWin"><span>This is my Windows sign-in<br><span class="soft">Dismisses the lock screen picture first. With the desktop app, it is typed only on the lock screen.</span></span></label>
+  <label class="check" id="eTextRow"><input type="checkbox" id="eText"><span>Also type into normal text fields<br><span class="soft">For user names, and for programs that do not mark their password field.</span></span></label>
   <label class="check"><input type="checkbox" id="eProt"><span>Protect with the vault passphrase<br><span class="soft">Needs the passphrase once each time the device loses power.</span></span></label>
   <p class="err" id="eErr" role="alert"></p>
   <div class="row"><button data-close>Cancel</button><button class="go" id="eOk">Add</button></div>
@@ -122,11 +143,11 @@ dialog::backdrop{background:#0008}
 
 <script>
 "use strict";
-const VID = 0x1209, PID = 0x0003, PROTO = 1, ITERATIONS = 2000000, NONE = 255;
+const VID = 0x1209, PID = 0x0003, PROTO = 2, ITERATIONS = 2000000, NONE = 255;
 const OP = {HELLO:0x01,STATE:0x02,ENTRY_PUT:0x10,ENTRY_DELETE:0x11,ENROLL:0x20,FINGER_PUT:0x21,FINGER_DELETE:0x22,CANCEL:0x23,
   OPTIONS:0x30,SALT:0x31,PASS_SET:0x32,PASS_UNLOCK:0x33,PASS_REMOVE:0x34,PASS_FORGET:0x35,COMMIT:0x40,EXIT:0x41,RESET:0x50};
-const F_ENTER = 1, F_WAKE = 2, F_PROT = 4, OPT_HINTS = 1;
-const CONTEXTS = ["Windows lock screen", "Bitwarden app", "Custom 1", "Custom 2", "Custom 3", "Custom 4", "Custom 5", "Custom 6"];
+const F_ENTER = 1, F_WIN = 2, F_PROT = 4, F_TEXT = 8, OPT_APP = 1, OPT_SIGNIN = 2;
+const CONTEXTS = ["Windows lock screen", "Bitwarden", "Custom 1", "Custom 2", "Custom 3", "Custom 4", "Custom 5", "Custom 6"];
 const ERRORS = {1:"The device rejected that input.",2:"There is no free space left.",3:"That item no longer exists.",
   4:"Unlock the vault passphrase first.",5:"Wrong passphrase.",6:"The device could not encrypt this. Unplug it and try again.",
   7:"A character is not available on the selected keyboard layout. Change the layout or the password.",
@@ -191,7 +212,7 @@ class Reader {
 // ---- state
 async function refresh() {
   const r = new Reader(await call(OP.STATE));
-  state = {layout: r.u8(), options: r.u8(), passSet: r.u8(), unlocked: r.u8(), salt: r.bytes(16), dirty: r.u8(), bind: r.u8(), entries: [], fingers: []};
+  state = {layout: r.u8(), options: r.u8(), light: r.bytes(4), passSet: r.u8(), unlocked: r.u8(), salt: r.bytes(16), dirty: r.u8(), bind: r.u8(), entries: [], fingers: []};
   for (let n = r.u8(); n--;) state.entries.push({idx: r.u8(), flags: r.u8(), label: r.str()});
   for (let n = r.u8(); n--;) state.fingers.push({idx: r.u8(), label: r.str(), map: r.bytes(1 + info.contexts)});
   render();
@@ -201,22 +222,25 @@ function button(text, fn, cls) { return el("button", {textContent: text, onclick
 const entryName = i => (state.entries.find(e => e.idx === i) || {label: "nothing"}).label;
 
 function render() {
-  const hints = state.options & OPT_HINTS;
+  const app = !!(state.options & OPT_APP);
   $("entries").replaceChildren(...state.entries.map(e => {
-    const tags = [e.flags & F_ENTER && "presses Enter", e.flags & F_WAKE && "lock screen", e.flags & F_PROT && "passphrase-protected"].filter(Boolean);
+    const tags = [e.flags & F_ENTER && "presses Enter", e.flags & F_WIN && "Windows sign-in", e.flags & F_TEXT && "also in text fields", e.flags & F_PROT && "passphrase-protected"].filter(Boolean);
     return el("li", {}, el("div", {}, e.label, el("div", {className: "soft", textContent: tags.join(", ")})),
       button("Edit", () => editEntry(e)), button("Delete", () => removeEntry(e), "bad"));
   }));
   $("fingers").replaceChildren(...state.fingers.map(f => {
-    const text = [(hints ? "Without helper: " : "Types: ") + entryName(f.map[0])];
-    if (hints) CONTEXTS.forEach((c, i) => { if (f.map[i + 1] !== NONE) text.push(c + ": " + entryName(f.map[i + 1])); });
+    const text = [(app ? "Password fields: " : "Types: ") + entryName(f.map[0])];
+    if (app) CONTEXTS.forEach((c, i) => { if (f.map[i + 1] !== NONE) text.push(c + ": " + entryName(f.map[i + 1])); });
     return el("li", {}, el("div", {}, f.label, el("div", {className: "soft", textContent: text.join(" · ")})),
       button("Edit", () => editFinger(f)), button("Delete", () => removeFinger(f), "bad"));
   }));
   $("addEntry").disabled = state.entries.length >= info.maxEntries;
   $("addFinger").disabled = state.fingers.length >= info.maxFingers;
   $("layout").value = state.layout;
-  $("hints").checked = !!hints;
+  $("modeApp").checked = app; $("modeAny").checked = !app;
+  $("signin").checked = !!(state.options & OPT_SIGNIN); $("signinRow").hidden = !app;
+  LIGHT.forEach((id, i) => { $(id).value = state.light[i]; });
+  $("lMore").hidden = !state.light[0];
   $("first").hidden = state.fingers.length > 0 && state.entries.length > 0;
   $("weak").hidden = state.bind !== 2;
   const pb = [];
@@ -273,7 +297,9 @@ function editEntry(e) {
   $("eSecret").value = "";
   $("eKeep").textContent = (e ? "Leave empty to keep the stored one. " : "") + "Type it by hand: pasting leaves a copy in the clipboard history.";
   $("eEnter").checked = e ? !!(e.flags & F_ENTER) : true;
-  $("eWake").checked = !!(e && e.flags & F_WAKE);
+  $("eWin").checked = !!(e && e.flags & F_WIN);
+  $("eText").checked = !!(e && e.flags & F_TEXT);
+  $("eTextRow").hidden = !(state.options & OPT_APP);
   $("eProt").checked = !!(e && e.flags & F_PROT);
   $("eProt").disabled = !state.unlocked;
   $("eErr").textContent = "";
@@ -288,7 +314,7 @@ $("eOk").onclick = async () => {
   try {
     const label = labelBytes($("eLabel"));
     secret = enc.encode($("eSecret").value);
-    const flags = ($("eEnter").checked ? F_ENTER : 0) | ($("eWake").checked ? F_WAKE : 0) | ($("eProt").checked ? F_PROT : 0);
+    const flags = ($("eEnter").checked ? F_ENTER : 0) | ($("eWin").checked ? F_WIN : 0) | ($("eText").checked ? F_TEXT : 0) | ($("eProt").checked ? F_PROT : 0);
     if (!editing && !secret.length) throw new Error("Enter a password.");
     if (secret.length > info.maxSecret) throw new Error("The password is too long.");
     if (editing && !secret.length && (editing.flags ^ flags) & F_PROT) throw new Error("Enter the password again to change its protection.");
@@ -302,9 +328,9 @@ async function removeEntry(e) {
   if (await ask("Delete “" + e.label + "”?", "Fingers that type it will type nothing.", "Delete")) attempt(() => call(OP.ENTRY_DELETE, e.idx));
 }
 
-function picker(id, text, value) {
+function picker(id, text, value, none = "Nothing") {
   const s = el("select", {id});
-  s.append(el("option", {value: NONE, textContent: "Nothing"}), ...state.entries.map(e => el("option", {value: e.idx, textContent: e.label})));
+  s.append(el("option", {value: NONE, textContent: none}), ...state.entries.map(e => el("option", {value: e.idx, textContent: e.label})));
   s.value = value;
   return [el("label", {htmlFor: id, textContent: text}), s];
 }
@@ -315,9 +341,12 @@ function editFinger(f) {
   $("fOk").textContent = f ? "Apply" : "Start";
   $("fLabel").value = f ? f.label : "";
   $("fErr").textContent = "";
-  const hints = state.options & OPT_HINTS, map = f ? f.map : new Uint8Array(1 + info.contexts).fill(NONE);
-  const kids = picker("m0", hints ? "Types when the helper is not running" : "Types", map[0]);
-  if (hints) CONTEXTS.forEach((c, i) => kids.push(...picker("m" + (i + 1), "Types in: " + c, map[i + 1])));
+  const app = state.options & OPT_APP, map = f ? f.map : new Uint8Array(1 + info.contexts).fill(NONE);
+  const kids = picker("m0", app ? "Password" : "Types", map[0]);
+  if (app) {
+    kids.push(el("p", {className: "soft", textContent: "Choose something below only where this finger should type a different password. Places are set up in the desktop app."}));
+    CONTEXTS.forEach((c, i) => kids.push(...picker("m" + (i + 1), c, map[i + 1], i ? "Same as above" : "Same as above, if it is the Windows sign-in")));
+  }
   $("fMap").replaceChildren(...kids);
   $("dFinger").showModal();
 }
@@ -387,7 +416,11 @@ async function forgetPass() {
 }
 
 // ---- settings, save, leave
-$("layout").onchange = $("hints").onchange = () => attempt(() => call(OP.OPTIONS, +$("layout").value, $("hints").checked ? OPT_HINTS : 0));
+const LIGHT = ["lShow", "lStyle", "lColor", "lSleep"];
+const saveOptions = () => attempt(() => call(OP.OPTIONS, +$("layout").value,
+  ($("modeApp").checked ? OPT_APP : 0) | ($("signin").checked ? OPT_SIGNIN : 0), ...LIGHT.map(id => +$(id).value)));
+["layout", "modeAny", "signin", ...LIGHT].forEach(id => { $(id).onchange = saveOptions; });
+$("modeApp").onchange = () => { $("signin").checked = true; return saveOptions(); };
 $("addEntry").onclick = () => editEntry();
 $("addFinger").onclick = () => editFinger();
 $("save").onclick = async () => {
@@ -429,7 +462,7 @@ async function connect() {
   // New device: start with the layout that matches the browser's language.
   const guess = [["en-gb", 1], ["de-ch", 3], ["de", 2], ["fr-be", 10], ["fr", 4], ["es", 5], ["it", 6], ["sv", 7], ["fi", 7], ["da", 8], ["nb", 9], ["no", 9]]
     .find(([l]) => navigator.language.toLowerCase().startsWith(l));
-  if (guess && !state.dirty && !state.entries.length && !state.fingers.length) await attempt(() => call(OP.OPTIONS, guess[1], 0));
+  if (guess && !state.dirty && !state.entries.length && !state.fingers.length) await attempt(() => call(OP.OPTIONS, guess[1], 0, ...state.light));
 }
 $("connect").onclick = () => connect().catch(e => { $("sub").textContent = "Could not connect: " + e.message; });
 if (!navigator.hid) { $("nohid").hidden = false; $("connect").disabled = true; }

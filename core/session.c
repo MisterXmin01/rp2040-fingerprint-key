@@ -56,6 +56,7 @@ static void write_state(const fk_session_t *s, wr_t *w) {
   const fk_vault_t *v = &s->vault;
   put8(w, v->layout);
   put8(w, v->options);
+  put(w, &v->light, sizeof v->light);
   put8(w, v->pass_set);
   put8(w, s->unlocked);
   put(w, v->pass_salt, 16);
@@ -110,7 +111,7 @@ static fk_status_t op_enroll(fk_session_t *s, rd_t *r, wr_t *w) {
   if (!done(r) || !fk_label_ok((const char *)label, llen)) return FK_ERR_ARG;
   if (fk_finger_count(&s->vault) == FK_MAX_FINGERS) return FK_ERR_FULL;
   uint8_t slot, idx;
-  fk_status_t st = s->io.enroll(s->io.ctx, &slot);
+  fk_status_t st = s->io.enroll(s->io.ctx, s->removed, &slot);
   if (st != FK_OK) return st;
   st = fk_finger_add(&s->vault, slot, (const char *)label, llen, &idx);
   if (st != FK_OK) { s->io.delete_template(s->io.ctx, slot); return st; }
@@ -227,10 +228,13 @@ void fk_session_handle(fk_session_t *s, const uint8_t *msg, uint16_t len) {
       break;
     case FK_OP_OPTIONS: {
       uint8_t layout = u8(&r), opts = u8(&r);
-      if (!done(&r) || layout >= fk_layout_count() || (opts & ~FK_OPT_FLAGS)) break;
+      const uint8_t *l = take(&r, sizeof(fk_light_t));
+      if (!done(&r) || layout >= fk_layout_count() || (opts & ~FK_OPT_FLAGS) ||
+          !fk_light_ok((const fk_light_t *)l)) break;
       if (!layout_fits(s, layout)) { st = FK_ERR_UNTYPEABLE; break; }
       s->vault.layout = layout;
       s->vault.options = opts;
+      memcpy(&s->vault.light, l, sizeof s->vault.light);
       st = FK_OK;
       changes = true;
       break;
