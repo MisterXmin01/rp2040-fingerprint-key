@@ -222,7 +222,7 @@ function saveWithButton(b, press = true) {
 }
 function provision(b) {
   if (!openSetup(b)) throw new Error("setup mode did not start");
-  const hello = b.call(0x01, 2, Array.from({length: 32}, (_, i) => i));
+  const hello = b.call(0x01, 3, Array.from({length: 32}, (_, i) => i));
   if (hello[1]) throw new Error("hello failed");
   const st = [b.call(0x30, 2, 0, 0, 0, 1, 0)[1], b.call(0x10, 255, 1, text("Windows"), text(PASSWORD))[1]];
   b.sensor.auto = 501;
