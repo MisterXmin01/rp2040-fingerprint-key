@@ -2,7 +2,7 @@
 // FK_VAULT_VERSION in vault.h when you do.
 #pragma once
 
-#define FK_VERSION_STRING "0.2.0"
+#define FK_VERSION_STRING "0.3.0"
 
 #define FK_MAX_ENTRIES   16   // stored passwords
 #define FK_MAX_FINGERS   20   // enrolled fingers

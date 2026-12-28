@@ -7,7 +7,7 @@
 #include "vault.h"
 #include "zw111.h"
 
-#define FK_PROTO_VERSION 2
+#define FK_PROTO_VERSION 3
 
 enum {
   FK_OP_HELLO = 0x01, FK_OP_STATE = 0x02,
@@ -17,10 +17,14 @@ enum {
   FK_OP_OPTIONS = 0x30, FK_OP_PASS_SALT = 0x31, FK_OP_PASS_SET = 0x32,
   FK_OP_PASS_UNLOCK = 0x33, FK_OP_PASS_REMOVE = 0x34, FK_OP_PASS_FORGET = 0x35,
   FK_OP_COMMIT = 0x40, FK_OP_EXIT = 0x41, FK_OP_FACTORY_RESET = 0x50,
+  FK_OP_BT_PAIR = 0x51, FK_OP_BT_FORGET = 0x52,
+  // All below 0x60, because an answer (op | 0x80) must not look like an event.
   // Unsolicited messages from the device
   FK_EV_ENROLL = 0xE0,  // stage, n, total
   FK_EV_BUTTON = 0xE1,  // waiting for the BOOT button; 0 = tap, 1 = hold
+  FK_EV_PAIR = 0xE2,    // 0 = visible, waiting; 1 = compare the number that follows (u32 LE)
 };
+enum { FK_BT_NONE, FK_BT_UNPAIRED, FK_BT_PAIRED, FK_BT_CONNECTED };  // in the state message
 
 typedef struct {
   void (*send)(void *ctx, const uint8_t *msg, uint16_t len);
@@ -34,6 +38,10 @@ typedef struct {
   // removed: one bit per sensor slot that will be deleted when saving.
   fk_status_t (*enroll)(void *ctx, const uint8_t removed[32], uint8_t *slot);
   void (*delete_template)(void *ctx, uint8_t slot);
+  // Bluetooth. All three are NULL on boards without it.
+  uint8_t (*bt_state)(void *ctx);
+  fk_status_t (*bt_pair)(void *ctx);    // stored at once, after BOOT was tapped
+  fk_status_t (*bt_forget)(void *ctx);  // likewise
   uint8_t bind_mode;
   void *ctx;
 } fk_platform_t;

@@ -1,0 +1,4 @@
+# The vault sits at the end of the first 4 MB, out of reach of a firmware update.
+# Name, Type, SubType, Offset,   Size
+app,    app,  factory, 0x10000,  0x200000
+vault,  data, 0x40,    0x3F0000, 0x3000

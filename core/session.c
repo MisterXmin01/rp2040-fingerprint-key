@@ -62,6 +62,7 @@ static void write_state(const fk_session_t *s, wr_t *w) {
   put(w, v->pass_salt, 16);
   put8(w, s->dirty);
   put8(w, s->io.bind_mode);
+  put8(w, s->io.bt_state ? s->io.bt_state(s->io.ctx) : FK_BT_NONE);
   uint8_t n = 0;
   for (int i = 0; i < FK_MAX_ENTRIES; i++) n += v->entries[i].used;
   put8(w, n);
@@ -283,6 +284,12 @@ void fk_session_handle(fk_session_t *s, const uint8_t *msg, uint16_t len) {
     case FK_OP_FACTORY_RESET:
       if (done(&r)) st = s->io.factory_reset(s->io.ctx);
       if (st == FK_OK) s->exit = true;
+      break;
+    case FK_OP_BT_PAIR:
+      if (done(&r) && s->io.bt_pair) st = s->io.bt_pair(s->io.ctx);
+      break;
+    case FK_OP_BT_FORGET:
+      if (done(&r) && s->io.bt_forget) st = s->io.bt_forget(s->io.ctx);
       break;
     default:
       break;

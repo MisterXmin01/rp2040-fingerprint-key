@@ -1,9 +1,5 @@
 #include <string.h>
 
-#include "board.h"
-#include "hardware/watchdog.h"
-#include "pico/stdlib.h"
-#include "pico/unique_id.h"
 #include "platform.h"
 #include "session.h"
 #include "tusb.h"
@@ -16,11 +12,9 @@ static bool unlocked;
 static uint8_t misses;
 static uint32_t locked_from, locked_for;
 
-uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
-
 void pump(void) {
-  watchdog_update();
-  if (tud_inited()) tud_task();
+  port_poll();
+  if (tud_inited()) tud_task_ext(USB_WAIT_MS, false);
   led_task();
 }
 
@@ -62,12 +56,12 @@ static void idle_light(void) {
   static const uint32_t sleeps[FK_LIGHT_SLEEPS] = {0, 10, 60, 300, 1800};
   static bool was_ready;
   if (!sensor_ok || blink_left) return;
-  int h = app_mode ? usb_hint() : -1;
+  int h = app_mode ? link_hint(link_now()) : -1;
   bool ready = h >= 0 && ((h & 0xFF) == FK_LOCKED || h >> 8 == FK_FIELD_PASSWORD);
   if (ready && !was_ready) lit_at = now_ms();
   was_ready = ready;
   bool on = light.show == FK_LIGHT_ALWAYS || (light.show == FK_LIGHT_READY && ready);
-  if (tud_suspended() || (light.sleep && now_ms() - lit_at >= sleeps[light.sleep] * 1000)) on = false;
+  if ((tud_suspended() && !bt_connected()) || (light.sleep && now_ms() - lit_at >= sleeps[light.sleep] * 1000)) on = false;
   int want = on ? light.style << 4 | light.color : 0;
   if (want == ring_shown) return;
   if (!on) ring_off();
@@ -85,10 +79,8 @@ static bool sensor_start(void) {
 // --- hardware binding -------------------------------------------------------
 
 static bool read_hw(fk_hw_t *hw, uint8_t bind_mode) {
-  pico_unique_board_id_t id;
   memset(hw, 0, sizeof *hw);
-  pico_get_unique_board_id(&id);
-  memcpy(hw->board_id, id.id, sizeof hw->board_id);
+  port_board_id(hw->board_id);
   hw->bind_mode = bind_mode;
   if (zw_chip_serial(&sensor_io, hw->sensor_serial) != ZW_OK) return false;
   return bind_mode != FK_BIND_NOTEPAD ||
@@ -153,16 +145,17 @@ static void touch(void) {
   if (st == STORE_FOREIGN) blink(ZW_RED, 5);
   if (st == STORE_OK) {
     int f = identify(&v);
-    if (f >= 0 && tud_suspended()) {
+    link_t link = link_now();
+    if (f >= 0 && link == LINK_NONE && tud_suspended()) {
       tud_remote_wakeup();  // wake the PC; touch again to type
       blink(ZW_BLUE, 1);
     } else if (f >= 0) {
-      int hint = (v.options & FK_OPT_APP) ? usb_hint() : -1;
+      int hint = (v.options & FK_OPT_APP) ? link_hint(link) : -1;
       uint8_t e = fk_resolve(&v, (uint8_t)f, hint);
       fk_status_t rs = e == FK_NONE ? FK_ERR_NOT_FOUND
                                     : fk_entry_read(&v, e, unlocked ? prot_key : NULL, secret, &len);
       if (rs == FK_OK) {
-        type_result_t t = type_secret(v.layout, v.entries[e].flags, secret, len, hint);
+        type_result_t t = type_secret(link, v.layout, v.entries[e].flags, secret, len, hint);
         blink(t == TYPED ? ZW_GREEN : ZW_YELLOW, t == TYPED ? 1 : 3);
       } else if (rs == FK_ERR_LOCKED) {
         blink(ZW_PURPLE, 3);
@@ -204,7 +197,8 @@ static bool cfg_cancelled(void *ctx) {
   return cancel_seen || !tud_mounted();
 }
 
-static fk_status_t wait_button(uint32_t hold_ms) {
+// still: optional, ends the wait with FK_ERR_BLUETOOTH once it returns false.
+static fk_status_t wait_button(uint32_t hold_ms, bool (*still)(void)) {
   uint8_t ev[2] = {FK_EV_BUTTON, hold_ms ? 1 : 0};
   uint32_t t0 = now_ms(), down = 0;
   bool released = false, was = false;
@@ -216,6 +210,7 @@ static fk_status_t wait_button(uint32_t hold_ms) {
   while (now_ms() - t0 < CONFIRM_MS) {
     pause_ms(20);
     if (cfg_cancelled(NULL)) { st = FK_ERR_CANCELLED; break; }
+    if (still && !still()) { st = FK_ERR_BLUETOOTH; break; }
     bool on = boot_pressed();
     if (!on && !was) released = true;  // ignore a button that was already held
     if (on && !was) down = now_ms();
@@ -230,7 +225,7 @@ static fk_status_t wait_button(uint32_t hold_ms) {
 
 static fk_status_t cfg_commit(void *ctx, const fk_vault_t *v) {
   (void)ctx;
-  fk_status_t st = wait_button(0);
+  fk_status_t st = wait_button(0, NULL);
   if (st != FK_OK) return st;
   if (first_setup && session.io.bind_mode == FK_BIND_NOTEPAD && !new_sensor_secret())
     return FK_ERR_SENSOR;
@@ -239,12 +234,18 @@ static fk_status_t cfg_commit(void *ctx, const fk_vault_t *v) {
        : store_save(&hw, v)               ? FK_OK
                                           : FK_ERR_FLASH;
   fk_wipe(&hw, sizeof hw);
+#if FK_BLUETOOTH
+  if (st == FK_OK && first_setup) store_bond_erase();  // nothing from an earlier owner
+#endif
   if (st == FK_OK) first_setup = false;
   return st;
 }
 
 static void wipe_everything(void) {
   store_erase();  // the passwords first
+#if FK_BLUETOOTH
+  bt_use(NULL);
+#endif
   fk_wipe(prot_key, sizeof prot_key);
   unlocked = false;
   if (sensor_ok) {
@@ -255,10 +256,89 @@ static void wipe_everything(void) {
 
 static fk_status_t cfg_reset(void *ctx) {
   (void)ctx;
-  fk_status_t st = wait_button(5000);
+  fk_status_t st = wait_button(5000, NULL);
   if (st == FK_OK) wipe_everything();
   return st;
 }
+
+#if FK_BLUETOOTH
+// Goes on air if a computer is paired, and stays silent otherwise.
+static void bt_resume(void) {
+  fk_hw_t hw;
+  fk_bond_t bond;
+  uint8_t bind = store_bind_mode();
+  bool ok = bind && read_hw(&hw, bind) && store_bond_load(&hw, &bond);
+  bt_use(ok ? &bond : NULL);
+  fk_wipe(&hw, sizeof hw);
+  fk_wipe(&bond, sizeof bond);
+}
+
+static uint8_t cfg_bt_state(void *ctx) {
+  (void)ctx;
+  fk_hw_t hw;
+  fk_bond_t bond;
+  if (bt_connected()) return FK_BT_CONNECTED;
+  uint8_t bind = first_setup ? 0 : store_bind_mode();
+  bool ok = bind && read_hw(&hw, bind) && store_bond_load(&hw, &bond);
+  fk_wipe(&hw, sizeof hw);
+  fk_wipe(&bond, sizeof bond);
+  return ok ? FK_BT_PAIRED : FK_BT_UNPAIRED;
+}
+
+static bool comparing(void) { uint32_t n; return bt_pair_state(&n) == PAIR_COMPARE; }
+
+// Both sides show the same number, and BOOT confirms it. A computer that cannot
+// show a number cannot pair, so nobody can slip in between.
+static fk_status_t cfg_bt_pair(void *ctx) {
+  (void)ctx;
+  if (first_setup || !store_bind_mode()) return FK_ERR_SAVE_FIRST;
+  uint8_t ev[6] = {FK_EV_PAIR, 0};
+  uint32_t number, t0 = now_ms();
+  fk_status_t st = FK_ERR_TIMEOUT;
+  cancel_seen = false;
+  cfg_send(NULL, ev, 2);
+  ring(ZW_RING_BREATHE, ZW_BLUE, 0);
+  bt_pair_begin();
+  for (bool accepted = false; now_ms() - t0 < PAIR_MS;) {
+    pause_ms(20);
+    if (cfg_cancelled(NULL)) { st = FK_ERR_CANCELLED; break; }
+    pair_t p = bt_pair_state(&number);
+    if (p == PAIR_DONE && accepted) { st = FK_OK; break; }
+    if (p == PAIR_FAILED || p == PAIR_DONE) { st = FK_ERR_BLUETOOTH; break; }
+    if (p != PAIR_COMPARE || accepted) continue;
+    ev[1] = 1;
+    for (int i = 0; i < 4; i++) ev[2 + i] = (uint8_t)(number >> 8 * i);
+    cfg_send(NULL, ev, sizeof ev);
+    st = wait_button(0, comparing);
+    if (st != FK_OK) break;
+    st = FK_ERR_TIMEOUT;
+    accepted = true;
+    bt_pair_accept();
+  }
+  fk_bond_t bond;
+  bool paired = bt_pair_end(&bond);
+  if (st == FK_OK) {
+    fk_hw_t hw;
+    st = !paired ? FK_ERR_BLUETOOTH
+         : !read_hw(&hw, store_bind_mode()) ? FK_ERR_SENSOR
+         : store_bond_save(&hw, &bond) ? FK_OK : FK_ERR_FLASH;
+    fk_wipe(&hw, sizeof hw);
+  }
+  fk_wipe(&bond, sizeof bond);
+  if (st != FK_OK) bt_resume();  // an earlier pairing stays valid
+  ring(ZW_RING_ON, ZW_CYAN, 0);
+  return st;
+}
+
+static fk_status_t cfg_bt_forget(void *ctx) {
+  (void)ctx;
+  fk_status_t st = wait_button(0, NULL);
+  if (st != FK_OK) return st;
+  bt_use(NULL);
+  store_bond_erase();
+  return FK_OK;
+}
+#endif
 
 static void enroll_progress(void *ctx, zw_stage_t stage, uint8_t n, uint8_t total) {
   (void)ctx;
@@ -314,16 +394,23 @@ static usb_mode_t typing_mode(void) {
     unlocked = false;
   }
   fk_wipe(&v, sizeof v);
+#if FK_BLUETOOTH
+  bt_resume();
+#endif
   return app_mode ? USB_TYPE_APP : USB_TYPE;
 }
 
 static void run_config(const fk_vault_t *v) {
   uint8_t r[FK_REPORT_LEN];
   uint32_t last = now_ms(), held = 0;
-  const fk_platform_t io = {cfg_send, cfg_entropy, cfg_commit, cfg_reset, cfg_enroll, cfg_delete,
-                            first_setup ? (new_sensor_secret() ? FK_BIND_NOTEPAD : FK_BIND_SERIAL)
-                                        : store_bind_mode(),
-                            NULL};
+  const fk_platform_t io = {
+      .send = cfg_send, .add_entropy = cfg_entropy, .commit = cfg_commit,
+      .factory_reset = cfg_reset, .enroll = cfg_enroll, .delete_template = cfg_delete,
+#if FK_BLUETOOTH
+      .bt_state = cfg_bt_state, .bt_pair = cfg_bt_pair, .bt_forget = cfg_bt_forget,
+#endif
+      .bind_mode = first_setup ? (new_sensor_secret() ? FK_BIND_NOTEPAD : FK_BIND_SERIAL)
+                               : store_bind_mode()};
   fk_session_begin(&session, &io, v, unlocked ? prot_key : NULL);
   fk_rx_reset(&rx);
   led_set(LED_BLUE);
@@ -410,8 +497,8 @@ static void request_config(void) {
   ring_shown = -1;
 }
 
-int main(void) {
-  watchdog_enable(8000, true);
+void firmware_main(void) {
+  port_init();
   led_init();
   sensor_port_init();
   pause_ms(250);  // the sensor needs 200 ms after power-up
@@ -433,7 +520,11 @@ int main(void) {
       handled = true;  // the finger that opened setup must lift first
     }
     if (!sensor_ok) {
-      if (now_ms() - retry > 2000) { sensor_start(); retry = now_ms(); }
+      // The settings are in the vault, which cannot be opened without the sensor.
+      if (now_ms() - retry > 2000) {
+        if (sensor_start()) usb_switch(typing_mode());
+        retry = now_ms();
+      }
       continue;
     }
     if (!sensor_touched()) { handled = false; touch_at = 0; continue; }

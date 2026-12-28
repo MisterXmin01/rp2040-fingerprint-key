@@ -28,23 +28,21 @@ add_custom_command(
 add_custom_target(disk DEPENDS ${GEN}/disk_image.h)
 
 set(TLS ${PICO_SDK_PATH}/lib/mbedtls)
-add_executable(fingerprint_key
-  firmware/main.c firmware/button.c firmware/led.c firmware/entropy.c firmware/store.c
-  firmware/sensor_port.c firmware/usb.c firmware/typer.c
-  core/crypto.c core/vault.c core/utf8.c core/keymap.c core/zw111.c core/proto.c core/session.c
+set(OURS
+  firmware/main.c firmware/entropy.c firmware/store.c firmware/usb.c firmware/typer.c
+  firmware/rp2040/port.c firmware/rp2040/flash.c firmware/rp2040/noise.c
+  firmware/rp2040/button.c firmware/rp2040/led.c firmware/rp2040/sensor_port.c
+  core/crypto.c core/vault.c core/utf8.c core/keymap.c core/zw111.c core/proto.c core/session.c)
+add_executable(fingerprint_key ${OURS}
   ${TLS}/library/chacha20.c ${TLS}/library/poly1305.c ${TLS}/library/chachapoly.c
   ${TLS}/library/hkdf.c ${TLS}/library/md.c ${TLS}/library/sha256.c
   ${TLS}/library/hmac_drbg.c ${TLS}/library/platform_util.c ${TLS}/library/constant_time.c)
 add_dependencies(fingerprint_key disk)
-pico_generate_pio_header(fingerprint_key ${CMAKE_CURRENT_LIST_DIR}/firmware/ws2812.pio)
-target_include_directories(fingerprint_key PRIVATE core firmware ${GEN} ${TLS}/include)
+pico_generate_pio_header(fingerprint_key ${CMAKE_CURRENT_LIST_DIR}/firmware/rp2040/ws2812.pio)
+target_include_directories(fingerprint_key PRIVATE core firmware firmware/rp2040 ${GEN} ${TLS}/include)
 target_compile_definitions(fingerprint_key PRIVATE
   MBEDTLS_CONFIG_FILE="${CMAKE_CURRENT_LIST_DIR}/firmware/mbedtls_config.h")
-set_source_files_properties(
-  firmware/main.c firmware/button.c firmware/led.c firmware/entropy.c firmware/store.c
-  firmware/sensor_port.c firmware/usb.c firmware/typer.c
-  core/crypto.c core/vault.c core/utf8.c core/keymap.c core/zw111.c core/proto.c core/session.c
-  PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
+set_source_files_properties(${OURS} PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 target_link_libraries(fingerprint_key pico_stdlib pico_unique_id pico_rand tinyusb_device
   hardware_pio hardware_flash hardware_uart hardware_watchdog)
 pico_enable_stdio_uart(fingerprint_key 0)

@@ -6,7 +6,7 @@ The device can be used in two ways. You choose in setup under **When it types**.
 | --- | --- | --- |
 | Types | Wherever the cursor is | Only while a password field is selected |
 | Password | Chosen by the finger | Chosen by the finger, and by program or website if you like |
-| Works on | Any PC, nothing to install | Windows PCs where the app is installed |
+| Works on | Any computer, nothing to install | Windows PCs where the app is installed |
 
 A USB device cannot see your screen, so something on the PC has to tell it that a password field is selected. That is all the app does.
 
@@ -24,6 +24,8 @@ The installer asks who it is for:
 - **For all users of this PC:** installs in *Program Files* and starts for everyone who signs in. Windows asks for administrator approval once. The app itself always runs without administrator rights.
 
 You can switch later in the app under **Start with Windows**, or turn that off. Remove the app under *Settings > Apps*. To update it, open **FPKEYAPP.EXE** on the drive again; your list is kept.
+
+The app starts through a task named *Fingerprint Key* in the Windows Task Scheduler. Version 0.2.0 used the normal list of startup programs, which some PCs do not run reliably. The new version switches over by itself.
 
 Either way the app starts when someone signs in, not before. For the sign-in screen after a restart, use the option *Allow the Windows sign-in password while the app is not running* in the device's setup.
 
@@ -51,6 +53,10 @@ The window also shows what is selected **now** and the **last password field** t
 - **The selected field changes while typing:** stops at once.
 
 The Windows sign-in password is never typed anywhere else unless you choose it for a place yourself.
+
+## Over Bluetooth
+
+With an ESP32-S3 board the app works the same way over Bluetooth, and shows *Device connected (Bluetooth)*. It cannot see over Bluetooth whether the device is set to *With the desktop app*. If it types everywhere, check that setting in setup.
 
 ## Limits
 

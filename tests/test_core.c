@@ -4,7 +4,7 @@
 
 #include "keymap.h"
 #include "sim_platform.h"
-#include "typer_probe.h"
+#include "firmware_probe.h"
 #include "utf8.h"
 
 static int checks, failures;
@@ -191,6 +191,67 @@ static void test_typer(void) {
   CHECK(probe_type(0, FK_ENTRY_ENTER, "abcdef", got) == TYPE_ABORTED && !strcmp(got, "04/00 05/00 06/00 "));
   probe_reset(false, -1);
   CHECK(probe_type(0, FK_ENTRY_WINDOWS, "a", got) == TYPED && !strcmp(got, "2A/00 04/00 "));
+
+  // The cable comes first. A password never continues on the other connection.
+  probe_radio = true;
+  CHECK(probe_type(0, 0, "a", got) == TYPED && !strcmp(got, "04/00 "));
+  probe_cable = false;
+  CHECK(probe_type(0, 0, "a", got) == TYPED && !strcmp(got, "b04/00 "));
+  probe_reset(false, 1);
+  CHECK(probe_type(0, 0, "abc", got) == TYPE_ABORTED && !strcmp(got, "b04/00 "));
+  probe_reset(false, -1);
+  probe_radio = false;
+  CHECK(probe_type(0, 0, "a", got) == TYPE_NOT_CONNECTED && !strcmp(got, ""));
+  CHECK(type_secret(LINK_BT, 0, 0, (const uint8_t *)"a", 1, -1) == TYPE_NOT_CONNECTED);
+  probe_cable = true;
+}
+
+static void test_store(void) {
+  static fk_vault_t v, o;
+  fk_hw_t hw = {.bind_mode = FK_BIND_NOTEPAD, .board_id = "BOARD"}, other = hw;
+  other.sensor_secret[0] ^= 1;
+  memset(probe_flash, 0xFF, sizeof probe_flash);
+  fk_vault_init(&v);
+  CHECK(store_load(&hw, &o) == STORE_EMPTY && !store_bind_mode());
+  for (int i = 1; i <= 5; i++) {
+    v.layout = (uint8_t)i;
+    CHECK(store_save(&hw, &v) && store_load(&hw, &o) == STORE_OK && o.layout == i);
+  }
+  CHECK(store_load(&other, &o) == STORE_FOREIGN);
+  // Power fails after each step of saving: either the old or the new vault opens.
+  static uint8_t before[3][FLASH_SECTOR];
+  memcpy(before, probe_flash, sizeof before);
+  for (int step = 0; step < 4; step++) {
+    memcpy(probe_flash, before, sizeof before);
+    v.layout = 6;
+    probe_power = step;
+    store_save(&hw, &v);
+    probe_power = -1;
+    CHECK(store_load(&hw, &o) == STORE_OK && o.layout == (step < 2 ? 5 : 6));
+  }
+
+  fk_bond_t b = {.addr_type = 1, .addr = "ADDR5", .ltk = "long-term-key-0", .has_irk = 1, .irk = "identity-key-00"}, r;
+  CHECK(!store_bond_load(&hw, &r));
+  CHECK(store_bond_save(&hw, &b) && store_bond_load(&hw, &r) && !memcmp(&b, &r, sizeof b));
+  CHECK(!contains(probe_flash[SECTOR_BOND], FLASH_SECTOR, "long-term", 9) && !contains(probe_flash[SECTOR_BOND], FLASH_SECTOR, "identity", 8));
+  CHECK(!store_bond_load(&other, &r) && !r.ltk[0]);  // another sensor
+  for (size_t i = 0; i < sizeof(fk_bond_slot_t); i++) {  // every byte is protected
+    probe_flash[SECTOR_BOND][i] ^= 1;
+    if (store_bond_load(&hw, &r)) CHECK(false);
+    probe_flash[SECTOR_BOND][i] ^= 1;
+  }
+  CHECK(store_bond_load(&hw, &r) && store_save(&hw, &v) && store_bond_load(&hw, &r));  // saving keeps it
+  store_bond_erase();
+  CHECK(!store_bond_load(&hw, &r) && store_load(&hw, &o) == STORE_OK);
+  CHECK(store_bond_save(&hw, &b));
+  store_erase();
+  CHECK(!store_bond_load(&hw, &r) && store_load(&hw, &o) == STORE_EMPTY);
+}
+
+static void test_hint(void) {
+  uint8_t h[9] = {'F', 'K', 2, 3, 1};
+  CHECK(fk_hint_parse(h, 8) == FK_HINT(3, 1) && fk_hint_parse(h, 7) == -1 && fk_hint_parse(h, 9) == -1);
+  for (int i = 0; i < 8; i++) { h[i] ^= 0x40; CHECK(fk_hint_parse(h, 8) == -1); h[i] ^= 0x40; }
 }
 
 static void test_proto(void) {
@@ -274,7 +335,7 @@ static void test_session(void) {
   sim_init(&p.sensor); p.on_send = record;
   fk_platform_t io = plat_io(&p);
   fk_vault_init(&v); fk_session_begin(&S, &io, &v, NULL);
-  CHECK(req("bbx", FK_OP_HELLO, 2, 0) == FK_OK && req("bbx", FK_OP_HELLO, 9, 0) == FK_ERR_ARG);
+  CHECK(req("bbx", FK_OP_HELLO, 3, 0) == FK_OK && req("bbx", FK_OP_HELLO, 9, 0) == FK_ERR_ARG);
   CHECK(req("bbb", FK_OP_OPTIONS, 2, 0) == FK_ERR_ARG && req("bbbbbbb", FK_OP_OPTIONS, 2, 1, 1, 1, 4, 3) == FK_OK);
   CHECK(S.vault.light.color == 4 && S.vault.options == FK_OPT_APP);
   CHECK(req("bbbbbbb", FK_OP_OPTIONS, 2, 0, 3, 0, 1, 0) == FK_ERR_ARG && req("bbbbbbb", FK_OP_OPTIONS, 2, 0, 0, 0, 0, 0) == FK_ERR_ARG);
@@ -286,8 +347,20 @@ static void test_session(void) {
   CHECK(req("bs", FK_OP_FINGER_ENROLL, "Again") == FK_ERR_DUPLICATE);
   CHECK(req("bbsm", FK_OP_FINGER_PUT, 0, "Index", 0) == FK_OK && req("bbsm", FK_OP_FINGER_PUT, 0, "Index", 7) == FK_ERR_ARG);
   CHECK(req("b", FK_OP_COMMIT) == FK_ERR_TIMEOUT && !p.saved && S.dirty);  // no button, no write
+  CHECK(req("b", FK_OP_BT_PAIR) == FK_ERR_SAVE_FIRST);
   p.press_button = 1;
   CHECK(req("b", FK_OP_COMMIT) == FK_OK && p.saved && !S.dirty);
+  p.press_button = 0;
+  CHECK(req("b", FK_OP_BT_PAIR) == FK_ERR_TIMEOUT && req("b", FK_OP_STATE) == FK_OK && last[28] == FK_BT_UNPAIRED);
+  p.press_button = 1;
+  CHECK(req("bb", FK_OP_BT_PAIR, 0) == FK_ERR_ARG && req("b", FK_OP_BT_PAIR) == FK_OK);
+  CHECK(req("b", FK_OP_STATE) == FK_OK && last[28] == FK_BT_PAIRED);
+  CHECK(req("b", FK_OP_BT_FORGET) == FK_OK && !p.bt);
+  fk_platform_t wired = io; wired.bt_state = NULL; wired.bt_pair = wired.bt_forget = NULL;  // the RP2040
+  S.io = wired;
+  CHECK(req("b", FK_OP_BT_PAIR) == FK_ERR_ARG && req("b", FK_OP_BT_FORGET) == FK_ERR_ARG);
+  CHECK(req("b", FK_OP_STATE) == FK_OK && last[28] == FK_BT_NONE);
+  S.io = io;
   fk_hw_t hw = plat_hw(&p);
   static fk_vault_t o; uint8_t out[128], len;
   CHECK(fk_slot_open(&p.flash, &hw, &o) && fk_entry_read(&o, 0, NULL, out, &len) == FK_OK && !memcmp(out, PW, len));
@@ -348,7 +421,7 @@ static void test_session(void) {
 }
 
 int main(void) {
-  test_crypto(); test_vault(); test_resolve(); test_keymap(); test_typer(); test_proto(); test_sensor(); test_session();
+  test_crypto(); test_vault(); test_resolve(); test_keymap(); test_typer(); test_store(); test_hint(); test_proto(); test_sensor(); test_session();
   printf("%d checks, %d failures\n", checks, failures);
   return failures != 0;
 }

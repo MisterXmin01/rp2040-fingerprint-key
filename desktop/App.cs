@@ -12,24 +12,26 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Fingerprint Key")]
 [assembly: AssemblyProduct("Fingerprint Key")]
 [assembly: AssemblyDescription("Tells the Fingerprint Key whether a password field is selected")]
-[assembly: AssemblyVersion("0.2.0.0")]
-[assembly: AssemblyFileVersion("0.2.0.0")]
+[assembly: AssemblyVersion("0.3.0.0")]
+[assembly: AssemblyFileVersion("0.3.0.0")]
 
 namespace FingerprintKey {
 
-  // Two threads: one asks Windows what has the cursor, one tells the device.
-  // If a program hangs and the first gets stuck, the second reports "nothing".
+  // One thread asks Windows what has the cursor, one per connection tells the device.
+  // If a program hangs and the first gets stuck, the others report "nothing".
   public sealed class Engine {
     const int Stale = 700, Beat = 400;
-    public readonly Device Device = new Device();
+    readonly Device cable = new Device(false), radio = new Device(true);
     public volatile Focus Now = new Focus();
     public volatile Focus LastPassword;
     public volatile Rules Rules;
 
     public void Start() {
       new Thread(ReadLoop) { IsBackground = true, Name = "focus" }.Start();
-      new Thread(SendLoop) { IsBackground = true, Name = "device" }.Start();
+      foreach (Device d in new[] { cable, radio }) { Device to = d; new Thread(() => SendLoop(to)) { IsBackground = true, Name = "device" }.Start(); }
     }
+    public DeviceState State { get { return radio.State == DeviceState.Ready ? DeviceState.Ready : cable.State; } }
+    public bool OverBluetooth { get { return radio.State == DeviceState.Ready && cable.State != DeviceState.Ready; } }
     void ReadLoop() {
       var reader = new FocusReader();
       for (int n = 1; ; n++) {
@@ -37,21 +39,21 @@ namespace FingerprintKey {
         Focus f = Session.OnScreen() && !Session.Locked() ? reader.Read() : new Focus();
         if (f.Field == Field.Password) LastPassword = f;
         Now = f;
-        Thread.Sleep(Device.State == DeviceState.Ready ? 80 : 400);
+        Thread.Sleep(State == DeviceState.Ready ? 80 : 400);
       }
     }
-    void SendLoop() {
+    void SendLoop(Device device) {
       int sent = Environment.TickCount, looked = sent - 5000, last = -1;
       for (;;) {
         int now = Environment.TickCount;
-        if (Device.State != DeviceState.Ready && now - looked >= 1500) { Device.Look(); looked = now; last = -1; }
-        if (Device.State == DeviceState.Ready && Session.OnScreen()) {
+        if (device.State != DeviceState.Ready && now - looked >= 1500) { device.Look(); looked = now; last = -1; }
+        if (device.State == DeviceState.Ready && Session.OnScreen()) {
           byte place = 0; Field field = Field.None;
           Focus f = Now;
           if (Session.Locked()) place = 1;
           else if (now - f.Tick < Stale) { place = Rules.PlaceOf(f); field = f.Field; }
           int what = place | (int)field << 8;
-          if (what != last || now - sent >= Beat) { Device.Send(place, field); last = what; sent = now; }
+          if (what != last || now - sent >= Beat) { device.Send(place, field); last = what; sent = now; }
         }
         Thread.Sleep(40);
       }
@@ -83,6 +85,7 @@ namespace FingerprintKey {
         if (!first) { if (arg != "--tray") show.Set(); return 0; }
         if (arg == "--replace" && Scope.Machine.IsRunningCopy)
           try { Scope.User.Remove(); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        if (installed) Scope.User.Modernize();
         var engine = new Engine { Rules = LoadRules() };
         engine.Start();
         var form = new MainForm(engine, installed);
@@ -160,6 +163,7 @@ namespace FingerprintKey {
     readonly string self = Application.ExecutablePath;
     string lastSite = "https://";
     Rules draft;
+    Startup startsNow;
 
     public MainForm(Engine e, bool installed) {
       engine = e;
@@ -232,10 +236,10 @@ namespace FingerprintKey {
     }
 
     void Refill() {
-      DeviceState d = engine.Device.State;
+      DeviceState d = engine.State;
       Icon icon = d == DeviceState.Ready ? good : idle;
       if (tray.Icon != icon) tray.Icon = icon;
-      string s = d == DeviceState.Ready ? "Device connected"
+      string s = d == DeviceState.Ready ? (engine.OverBluetooth ? "Device connected (Bluetooth)" : "Device connected")
                : d == DeviceState.Setup ? "Device is in setup"
                : d == DeviceState.AppModeOff ? "Device types without the app"
                : "Device not found";
@@ -262,11 +266,12 @@ namespace FingerprintKey {
 
     // --- draft, save, discard ---
 
-    bool Dirty { get { return draft.ToString() != engine.Rules.ToString() || startup.SelectedIndex != (int)Setup.Current; } }
+    bool Dirty { get { return draft.ToString() != engine.Rules.ToString() || startup.SelectedIndex != (int)startsNow; } }
 
     void Reload() {
       draft = Rules.Parse(engine.Rules.ToString());
-      startup.SelectedIndex = (int)Setup.Current;
+      startsNow = Setup.Current;
+      startup.SelectedIndex = (int)startsNow;
       Fill(null);
     }
     void Fill(string select) {
@@ -291,8 +296,10 @@ namespace FingerprintKey {
         Program.SaveRules(draft);
         engine.Rules = Rules.Parse(draft.ToString());
         var want = (Startup)startup.SelectedIndex;
-        if (want != Setup.Current && !Setup.SetStartup(want)) {
-          startup.SelectedIndex = (int)Setup.Current;
+        bool declined = want != startsNow && !Setup.SetStartup(want);
+        startsNow = Setup.Current;
+        if (declined) {
+          startup.SelectedIndex = (int)startsNow;
           MessageBox.Show(this, "“Start with Windows” was not changed, because that needs administrator approval. Everything else is saved.", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
       } catch (Exception e) { MessageBox.Show(this, "Could not save: " + e.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error); }

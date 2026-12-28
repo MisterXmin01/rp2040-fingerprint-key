@@ -9,7 +9,7 @@
 typedef struct {
   sim_t sensor;
   fk_slot_t flash;
-  int saved, press_button, resets;
+  int saved, press_button, resets, bt;
   uint32_t seq;
   void (*on_send)(const uint8_t *msg, uint16_t len);
 } plat_t;
@@ -63,8 +63,29 @@ static fk_status_t plat_enroll(void *c, const uint8_t removed[32], uint8_t *slot
 }
 static void plat_delete(void *c, uint8_t s) { ((plat_t *)c)->sensor.tmpl[s % 40] = 0; }
 
+static uint8_t plat_bt_state(void *c) { return ((plat_t *)c)->bt ? FK_BT_PAIRED : FK_BT_UNPAIRED; }
+static fk_status_t plat_bt_pair(void *c) {
+  plat_t *p = c;
+  uint8_t ev[6] = {FK_EV_PAIR, 0};
+  if (!p->saved) return FK_ERR_SAVE_FIRST;
+  p->on_send(ev, 2);
+  ev[1] = 1; ev[2] = 0x39; ev[3] = 0x30;  // 012 345
+  p->on_send(ev, 6);
+  if (!p->press_button) return FK_ERR_TIMEOUT;
+  p->bt = 1;
+  return FK_OK;
+}
+static fk_status_t plat_bt_forget(void *c) {
+  plat_t *p = c;
+  if (!p->press_button) return FK_ERR_TIMEOUT;
+  p->bt = 0;
+  return FK_OK;
+}
+
 static fk_platform_t plat_io(plat_t *p) {
-  fk_platform_t io = {plat_send, plat_entropy, plat_commit, plat_reset, plat_enroll, plat_delete,
-                      FK_BIND_NOTEPAD, p};
+  fk_platform_t io = {.send = plat_send, .add_entropy = plat_entropy, .commit = plat_commit,
+                      .factory_reset = plat_reset, .enroll = plat_enroll, .delete_template = plat_delete,
+                      .bt_state = plat_bt_state, .bt_pair = plat_bt_pair, .bt_forget = plat_bt_forget,
+                      .bind_mode = FK_BIND_NOTEPAD, .ctx = p};
   return io;
 }

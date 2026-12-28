@@ -29,7 +29,13 @@ namespace FingerprintKey {
     }
   }
 
+  // One for the cable and one for Bluetooth, so that a slow radio link never holds up the cable.
   public sealed class Device {
+    public readonly bool Bluetooth;
+    public Device(bool bluetooth) { Bluetooth = bluetooth; }
+
+    // Windows puts the ID of the Bluetooth keyboard service into the path.
+    const string RadioPath = "{00001812-0000-1000-8000-00805f9b34fb}";
     const ushort Vid = 0x1209, PidPlain = 1, PidApp = 2, PidSetup = 3;
 
     [StructLayout(LayoutKind.Sequential)] struct IfData { public int Size; public Guid Class; public int Flags; public IntPtr R; }
@@ -66,13 +72,20 @@ namespace FingerprintKey {
           try {
             Marshal.WriteInt32(mem, IntPtr.Size == 8 ? 8 : 6);
             if (!SetupDiGetDeviceInterfaceDetailW(set, ref d, mem, need, out need, IntPtr.Zero)) continue;
-            var h = CreateFileW(Marshal.PtrToStringUni(IntPtr.Add(mem, 4)), 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+            string path = Marshal.PtrToStringUni(IntPtr.Add(mem, 4));
+            if (path.IndexOf(RadioPath, StringComparison.OrdinalIgnoreCase) >= 0 != Bluetooth) continue;
+            var h = CreateFileW(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
             if (h.IsInvalid) continue;
             var a = new Attr(); a.Size = Marshal.SizeOf(typeof(Attr));
             if (HidD_GetAttributes(h, ref a) && a.Vid == Vid) {
               if (a.Pid == PidPlain) found = DeviceState.AppModeOff;
               else if (a.Pid == PidSetup) found = DeviceState.Setup;
-              else if (a.Pid == PidApp && IsOurInterface(h)) { handle = h; found = DeviceState.Ready; continue; }
+              else if (a.Pid == PidApp && IsOurInterface(h)) {
+                handle = h;
+                // A paired device stays listed while it is out of reach.
+                if (!Bluetooth || Send(0, Field.None)) found = DeviceState.Ready;
+                continue;
+              }
             }
             h.Dispose();
           } finally { Marshal.FreeHGlobal(mem); }
@@ -89,10 +102,10 @@ namespace FingerprintKey {
       return ok == 0x110000 && c.UsagePage == 0xFF00 && c.Usage == 2;
     }
 
-    // Report: id 0, 'F', 'K', version 2, place, field, three zero bytes.
+    // Report: id (0 on the cable, 2 over Bluetooth), 'F', 'K', version 2, place, field, three zero bytes.
     public bool Send(byte place, Field field) {
       if (handle == null) return false;
-      var b = new byte[] { 0, 0x46, 0x4B, 2, place, (byte)field, 0, 0, 0 };
+      var b = new byte[] { (byte)(Bluetooth ? 2 : 0), 0x46, 0x4B, 2, place, (byte)field, 0, 0, 0 };
       if (HidD_SetOutputReport(handle, b, b.Length)) return true;
       handle.Dispose(); handle = null; State = DeviceState.NotFound;
       return false;

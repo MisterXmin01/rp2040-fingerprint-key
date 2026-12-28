@@ -95,6 +95,14 @@ try {
   let f = await flash();
   check("the exact password reached the vault", f.includes(`entry 0 flags 1 status 0 secret ${PW}\n`) && f.includes("layout 2 finger0 types 0"), f);
 
+  await js(`document.querySelector("#btButtons button").click()`);
+  await until(`btText.textContent.startsWith("Paired")`, "pairing");
+  check("shows the number to compare and pairs", await js(`wNumber.textContent`) === "012 345");
+  await js(`dWait.showModal()`); await shot("6-pairing"); await js(`dWait.close()`);
+  await js(`document.querySelectorAll("#btButtons button")[1].click()`);
+  await until(`btText.textContent.startsWith("Off")`, "forget");
+  check("forgets the paired device", true);
+
   await js(`document.querySelector("#passButtons button").click()`);
   await type("#pOne", "too short"); await click("#pOk"); await until(`pErr.textContent.includes("14")`, "short passphrase");
   await type("#pOne", "five random words go here"); await type("#pTwo", "five random words go here"); await click("#pOk");

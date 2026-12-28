@@ -15,7 +15,7 @@ for f in chacha20 poly1305 chachapoly hkdf md sha256 hmac_drbg platform_util con
   $CC $FLAGS -c "$TLS/library/$f.c" -o "$OUT/$f.o" & pids="$pids $!"
 done
 for p in $pids; do wait "$p"; done
-$CC $FLAGS -Itests/stubs -Ifirmware tests/test_core.c tests/typer_probe.c firmware/typer.c $CORE "$OUT"/*.o -o "$OUT/test_core" & a=$!
+$CC $FLAGS -Itests/stubs -Ifirmware tests/test_core.c tests/firmware_probe.c firmware/typer.c firmware/store.c $CORE "$OUT"/*.o -o "$OUT/test_core" & a=$!
 $CC $FLAGS tests/fuzz_session.c $CORE "$OUT"/*.o -o "$OUT/fuzz" & b=$!
 wait $a; wait $b
 "$OUT/test_core"

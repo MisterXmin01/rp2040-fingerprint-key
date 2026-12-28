@@ -36,6 +36,7 @@ dialog::backdrop{background:#0008}
 .row{display:flex;gap:.6rem;justify-content:flex-end;margin-top:1.2rem;flex-wrap:wrap}
 #bar{position:fixed;inset:auto 0 0;background:var(--card);border-top:1px solid var(--line);padding:.8rem 1rem}
 #bar>div{max-width:44rem;margin:0 auto;display:flex;gap:.8rem;align-items:center;justify-content:space-between}
+#wNumber{font:600 2.2rem/1.2 Consolas,monospace;letter-spacing:.08em;margin:.8rem 0}
 .err{color:var(--bad)}[hidden]{display:none!important}
 </style>
 </head>
@@ -75,6 +76,10 @@ dialog::backdrop{background:#0008}
       <label class="check"><input type="radio" name="mode" id="modeAny"><span>Without the desktop app<br><span class="soft">Types wherever the cursor is, on any PC.</span></span></label>
       <label class="check"><input type="radio" name="mode" id="modeApp"><span>With the desktop app<br><span class="soft">Types only while a password field is selected, and can pick the password by program or website. To install the app, open <strong>FPKEYAPP.EXE</strong> on the FPKEY SETUP drive.</span></span></label>
       <label class="check" id="signinRow"><input type="checkbox" id="signin"><span>Allow the Windows sign-in password while the app is not running<br><span class="soft">Needed to sign in after a restart, because the app only starts after that. If you quit the app, that one password is typed wherever the cursor is.</span></span></label>
+    </section>
+    <section id="bt">
+      <div class="head"><h2>Bluetooth</h2><div class="pair" id="btButtons"></div></div>
+      <p class="soft" id="btText"></p>
     </section>
     <section>
       <h2>Light</h2>
@@ -138,14 +143,14 @@ dialog::backdrop{background:#0008}
 <dialog id="dAsk"><h2 id="aTitle"></h2><p id="aText"></p>
   <div class="row"><button id="aNo">Cancel</button><button class="go" id="aYes"></button></div></dialog>
 
-<dialog id="dWait"><h2 id="wTitle"></h2><p id="wText" role="status"></p>
+<dialog id="dWait"><h2 id="wTitle"></h2><p id="wNumber" role="status" hidden></p><p id="wText" role="status"></p>
   <div class="row"><button id="wCancel">Cancel</button></div></dialog>
 
 <script>
 "use strict";
-const VID = 0x1209, PID = 0x0003, PROTO = 2, ITERATIONS = 2000000, NONE = 255;
+const VID = 0x1209, PID = 0x0003, PROTO = 3, ITERATIONS = 2000000, NONE = 255;
 const OP = {HELLO:0x01,STATE:0x02,ENTRY_PUT:0x10,ENTRY_DELETE:0x11,ENROLL:0x20,FINGER_PUT:0x21,FINGER_DELETE:0x22,CANCEL:0x23,
-  OPTIONS:0x30,SALT:0x31,PASS_SET:0x32,PASS_UNLOCK:0x33,PASS_REMOVE:0x34,PASS_FORGET:0x35,COMMIT:0x40,EXIT:0x41,RESET:0x50};
+  OPTIONS:0x30,SALT:0x31,PASS_SET:0x32,PASS_UNLOCK:0x33,PASS_REMOVE:0x34,PASS_FORGET:0x35,COMMIT:0x40,EXIT:0x41,RESET:0x50,BT_PAIR:0x51,BT_FORGET:0x52};
 const F_ENTER = 1, F_WIN = 2, F_PROT = 4, F_TEXT = 8, OPT_APP = 1, OPT_SIGNIN = 2;
 const CONTEXTS = ["Windows lock screen", "Bitwarden", "Custom 1", "Custom 2", "Custom 3", "Custom 4", "Custom 5", "Custom 6"];
 const ERRORS = {1:"The device rejected that input.",2:"There is no free space left.",3:"That item no longer exists.",
@@ -153,7 +158,8 @@ const ERRORS = {1:"The device rejected that input.",2:"There is no free space le
   7:"A character is not available on the selected keyboard layout. Change the layout or the password.",
   8:"The sensor did not answer properly. Check the wiring and try again.",9:"This finger is already enrolled.",
   10:"Time ran out. Nothing was changed.",11:"Cancelled. Nothing was changed.",12:"Writing to flash failed. The old data is still in place.",
-  13:"Still in use. Delete the protected passwords first.",14:"The device is busy."};
+  13:"Still in use. Delete the protected passwords first.",14:"The device is busy.",
+  15:"Save to the device first, then pair.",16:"The other device did not finish pairing. If it lists “Fingerprint Key”, remove it there and try again."};
 const $ = id => document.getElementById(id);
 const enc = new TextEncoder(), dec = new TextDecoder();
 let dev, info, state, onEvent = () => {}, pending = null, queue = Promise.resolve(), rx = null;
@@ -212,7 +218,7 @@ class Reader {
 // ---- state
 async function refresh() {
   const r = new Reader(await call(OP.STATE));
-  state = {layout: r.u8(), options: r.u8(), light: r.bytes(4), passSet: r.u8(), unlocked: r.u8(), salt: r.bytes(16), dirty: r.u8(), bind: r.u8(), entries: [], fingers: []};
+  state = {layout: r.u8(), options: r.u8(), light: r.bytes(4), passSet: r.u8(), unlocked: r.u8(), salt: r.bytes(16), dirty: r.u8(), bind: r.u8(), bt: r.u8(), entries: [], fingers: []};
   for (let n = r.u8(); n--;) state.entries.push({idx: r.u8(), flags: r.u8(), label: r.str()});
   for (let n = r.u8(); n--;) state.fingers.push({idx: r.u8(), label: r.str(), map: r.bytes(1 + info.contexts)});
   render();
@@ -250,6 +256,10 @@ function render() {
   $("passButtons").replaceChildren(...pb);
   $("passText").textContent = !state.passSet ? "Off. Set one to keep chosen passwords unreadable even if someone steals the device."
     : state.unlocked ? "Unlocked until the device loses power." : "Locked. Protected passwords cannot be typed until you unlock.";
+  $("bt").hidden = !state.bt;
+  $("btButtons").replaceChildren(...state.bt > 1 ? [button("Pair another", pairBluetooth), button("Forget", forgetBluetooth, "bad")] : [button("Pair", pairBluetooth)]);
+  $("btText").textContent = ["", "Off. Pair one computer, tablet or phone to use the key there without a cable.",
+    "Paired with one device. The key types there while it is not plugged into a computer.", "Paired and connected."][state.bt];
   say(state.dirty ? "Unsaved changes" : "Everything is saved");
   $("save").disabled = !state.dirty;
 }
@@ -276,7 +286,7 @@ function ask(title, text, yes) {
   });
 }
 async function waitFor(title, text, event, fn) {
-  $("wTitle").textContent = title; $("wText").textContent = text; $("wCancel").disabled = false;
+  $("wTitle").textContent = title; $("wText").textContent = text; $("wNumber").hidden = true; $("wCancel").disabled = false;
   $("wCancel").onclick = () => { $("wCancel").disabled = true; sendMessage(Uint8Array.of(OP.CANCEL)); };
   onEvent = event; $("dWait").showModal();
   try { return await fn(); } finally { onEvent = () => {}; $("dWait").close(); }
@@ -415,6 +425,20 @@ async function forgetPass() {
   if (await ask("Give up the protected passwords?", "Without the passphrase they cannot be recovered. This deletes them and turns the passphrase off.", "Delete them")) attempt(() => call(OP.PASS_FORGET));
 }
 
+// ---- Bluetooth
+async function pairBluetooth() {
+  if (state.bt > 1 && !await ask("Pair another device?", "Only one can be paired. The current one will stop working with this key.", "Continue")) return;
+  const show = m => {
+    if (m[0] !== 0xE2 || m[1] !== 1) return;
+    const n = String((m[2] | m[3] << 8 | m[4] << 16 | m[5] << 24) >>> 0).padStart(6, "0");
+    $("wTitle").textContent = "Compare the numbers";
+    $("wNumber").textContent = n.slice(0, 3) + " " + n.slice(3); $("wNumber").hidden = false;
+    $("wText").textContent = "Does the other device show the same number? Then tap BOOT on the key and confirm on the other device too. If not, cancel.";
+  };
+  await attempt(() => waitFor("Pair over Bluetooth", "On the other device, open the Bluetooth settings, add a device and choose “Fingerprint Key”.", show, () => call(OP.BT_PAIR)));
+}
+const forgetBluetooth = () => attempt(() => waitFor("Press the BOOT button", "Tap BOOT on the key to forget the paired device.", () => {}, () => call(OP.BT_FORGET)));
+
 // ---- settings, save, leave
 const LIGHT = ["lShow", "lStyle", "lColor", "lSleep"];
 const saveOptions = () => attempt(() => call(OP.OPTIONS, +$("layout").value,
@@ -430,7 +454,7 @@ $("save").onclick = async () => {
 $("leave").onclick = async () => {
   if (state.dirty && !await ask("Leave without saving?", "Your changes will be lost.", "Leave")) return;
   await call(OP.EXIT).catch(() => {});
-  finished("Setup is closed. The device types again. You can close this tab.");
+  finished("Setup is closed and the key types again. You can close this tab.");
 };
 $("reset").onclick = async () => {
   if (!await ask("Erase everything?", "All passwords and fingerprints will be deleted. This cannot be undone.", "Continue")) return;

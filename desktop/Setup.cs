@@ -5,6 +5,9 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security;
+using System.Security.Principal;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -13,36 +16,87 @@ namespace FingerprintKey {
 
   public enum Startup { No, Me, Everyone }
 
+  // A task that starts the app at sign-in. The usual list of startup programs (the
+  // "Run" key) is not dependable: Windows delays it, and on some PCs skips it for days.
+  public static class SignInTask {
+    static dynamic Folder() {
+      dynamic service = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service", true));
+      service.Connect();
+      return service.GetFolder("\\");
+    }
+    static bool Missing(Exception e) { return e is FileNotFoundException || (uint)e.HResult == 0x80070002; }
+
+    public static bool Exists(string name) {
+      try { return Folder().GetTask(name).Enabled; }
+      catch (Exception e) { if (Missing(e) || e is COMException || e is UnauthorizedAccessException) return false; throw; }
+    }
+    public static void Delete(string name) {
+      try { Folder().DeleteTask(name, 0); } catch (Exception e) { if (!Missing(e)) throw; }
+    }
+    // sid null: for everyone who signs in. That needs administrator rights, and
+    // everyone else may only look at the task.
+    public static void Create(string name, string exe, string sid) {
+      string who = sid == null ? "<GroupId>S-1-5-32-545</GroupId>" : "<UserId>" + sid + "</UserId><LogonType>InteractiveToken</LogonType>";
+      string xml = "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">" +
+        "<RegistrationInfo><Description>Starts the Fingerprint Key app when you sign in. Change it in the app under “Start with Windows”.</Description></RegistrationInfo>" +
+        "<Triggers><LogonTrigger>" + (sid == null ? "" : "<UserId>" + sid + "</UserId>") + "</LogonTrigger></Triggers>" +
+        "<Principals><Principal id=\"Author\">" + who + "<RunLevel>LeastPrivilege</RunLevel></Principal></Principals>" +
+        // Parallel: with several people signed in, each has their own copy.
+        "<Settings><MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>5</Priority>" +
+        "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>" +
+        "<RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure></Settings>" +
+        "<Actions Context=\"Author\"><Exec><Command>\"" + SecurityElement.Escape(exe) + "\"</Command><Arguments>--tray</Arguments></Exec></Actions></Task>";
+      const int CreateOrUpdate = 6, LogonToken = 3, LogonGroup = 4;
+      Folder().RegisterTask(name, xml, CreateOrUpdate, null, null, sid == null ? LogonGroup : LogonToken,
+                            sid == null ? "D:P(A;;FA;;;BA)(A;;FA;;;SY)(A;;FR;;;BU)" : null);
+    }
+  }
+
   // Where the app can be installed: for one Windows user, or for the whole PC.
   public sealed class Scope {
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\FingerprintKey";
     readonly RegistryKey root;
-    readonly string dir, shortcut;
+    readonly string dir, shortcut, sid, task;
     public readonly string Exe;
 
-    public Scope(RegistryKey root, string programs, string startMenu) {
+    public Scope(RegistryKey root, string programs, string startMenu, bool everyone) {
       this.root = root;
+      if (!everyone) using (var me = WindowsIdentity.GetCurrent()) sid = me.User.Value;
+      task = "Fingerprint Key" + (everyone ? "" : " " + sid);
       dir = Path.Combine(programs, "FingerprintKey");
       Exe = Path.Combine(dir, "FingerprintKey.exe");
       shortcut = Path.Combine(startMenu, Program.Name + ".lnk");
     }
     static string Folder(Environment.SpecialFolder f) { return Environment.GetFolderPath(f); }
     public static readonly Scope User = new Scope(Registry.CurrentUser,
-        Path.Combine(Folder(Environment.SpecialFolder.LocalApplicationData), "Programs"), Folder(Environment.SpecialFolder.Programs));
+        Path.Combine(Folder(Environment.SpecialFolder.LocalApplicationData), "Programs"), Folder(Environment.SpecialFolder.Programs), false);
     // Only administrators can write here. That matters: a program that starts for
     // everyone must not be replaceable by any one user.
     public static readonly Scope Machine = new Scope(Registry.LocalMachine,
-        Folder(Environment.SpecialFolder.ProgramFiles), Folder(Environment.SpecialFolder.CommonPrograms));
+        Folder(Environment.SpecialFolder.ProgramFiles), Folder(Environment.SpecialFolder.CommonPrograms), true);
 
     public bool Installed { get { return File.Exists(Exe); } }
     public bool IsRunningCopy { get { return string.Equals(Application.ExecutablePath, Exe, StringComparison.OrdinalIgnoreCase); } }
 
-    public bool Autostart { get { using (var k = root.OpenSubKey(RunKey)) return k != null && k.GetValue("FingerprintKey") != null; } }
+    bool RunEntry { get { using (var k = root.OpenSubKey(RunKey)) return k != null && k.GetValue("FingerprintKey") != null; } }
+    public bool Autostart { get { return SignInTask.Exists(task) || RunEntry; } }
     public void SetAutostart(string exe) {
-      if (exe == null && !Autostart) return;
-      using (var k = root.CreateSubKey(RunKey))
-        if (exe != null) k.SetValue("FingerprintKey", "\"" + exe + "\" --tray"); else k.DeleteValue("FingerprintKey", false);
+      if (exe == null) SignInTask.Delete(task);
+      else {
+        try { SignInTask.Create(task, exe, sid); }
+        catch (Exception e) {
+          if (!(e is COMException || e is UnauthorizedAccessException)) throw;
+          // Tasks are blocked on this PC, so the startup list has to do.
+          using (var k = root.CreateSubKey(RunKey)) k.SetValue("FingerprintKey", "\"" + exe + "\" --tray");
+          return;
+        }
+      }
+      if (RunEntry) using (var k = root.CreateSubKey(RunKey)) k.DeleteValue("FingerprintKey", false);
+    }
+    // Versions before 0.3.0 used the startup list.
+    public void Modernize() {
+      if (RunEntry && !SignInTask.Exists(task)) SetAutostart(Application.ExecutablePath);
     }
 
     public void Install(string source) {

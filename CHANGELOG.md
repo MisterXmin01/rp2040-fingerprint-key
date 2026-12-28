@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0
+
+- **ESP32-S3 boards** (Waveshare ESP32-S3-Zero, Seeed XIAO ESP32-S3) as an alternative to the RP2040-Zero, with the same functions. New, and not yet tried on a real board
+- **Bluetooth** with those boards: type on one paired computer, tablet or phone without a cable. Pairing happens in setup and is confirmed with BOOT
+- The desktop app now starts through a scheduled task. On some PCs Windows did not run its normal list of startup programs, and the app stayed closed after a restart. Install the new app once to switch over
+- The desktop app also works over Bluetooth
+- If the sensor needs longer to start than the board, the settings for app mode and light are now loaded as soon as it answers. Before, they were missing until the device was plugged in again
+- The download for the RP2040-Zero is now called `fingerprint-key-rp2040-….uf2`
+- Passwords and fingers from 0.2.0 are kept
+
 ## 0.2.0
 
 - New desktop app: the device types only while a password field is selected, and can choose the password by program or website. It is stored on the device's setup drive and replaces the helper script

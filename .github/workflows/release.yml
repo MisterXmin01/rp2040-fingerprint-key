@@ -24,12 +24,15 @@ jobs:
         with: {name: firmware, path: build}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: {name: app, path: app}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: firmware-esp32s3, path: build}
       - name: Collect files
         run: |
           version=${GITHUB_REF_NAME#v}
           grep -q "\"$version\"" core/fk_config.h || { echo "tag does not match core/fk_config.h"; exit 1; }
           mkdir out
-          cp build/fingerprint_key.uf2 "out/fingerprint-key-$version.uf2"
+          cp build/fingerprint_key.uf2 "out/fingerprint-key-rp2040-$version.uf2"
+          cp build/fingerprint_key_esp32s3.bin "out/fingerprint-key-esp32s3-$version.bin"
           cp app/FPKEYAPP.EXE out/
           for f in LICENSE licenses/*.txt; do printf '===== %s =====\n\n' "$f"; cat "$f"; echo; done > out/LICENSES.txt
           (cd out && sha256sum * > ../SHA256SUMS.txt) && mv SHA256SUMS.txt out/
@@ -38,7 +41,13 @@ jobs:
 
           **New here?** Follow the [wiring and flashing guide](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/BUILD-GUIDE.md) and read the [security model](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/SECURITY.md).
 
-          To check that this file was built from this repository: \`gh attestation verify fingerprint-key-$version.uf2 --repo $GITHUB_REPOSITORY\`
+          | File | For |
+          | --- | --- |
+          | \`fingerprint-key-rp2040-$version.uf2\` | Waveshare RP2040-Zero |
+          | \`fingerprint-key-esp32s3-$version.bin\` | Waveshare ESP32-S3-Zero and Seeed XIAO ESP32-S3 |
+          | \`FPKEYAPP.EXE\` | The desktop app. It is also on the device itself |
+
+          To check that a file was built from this repository: \`gh attestation verify FILE --repo $GITHUB_REPOSITORY\`
           EOF
           cat out/SHA256SUMS.txt notes.md
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

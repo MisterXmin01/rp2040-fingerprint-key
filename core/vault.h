@@ -30,6 +30,9 @@
 #define FK_FIELD_TEXT     2
 #define FK_LOCKED         1
 #define FK_HINT(place, field) ((place) | (field) << 8)
+#define FK_HINT_LEN       8
+// 'F' 'K' 2 place field 0 0 0. Returns FK_HINT, or -1 for anything else.
+int fk_hint_parse(const uint8_t *report, size_t len);
 
 // The sensor's light while nothing is happening.
 enum { FK_LIGHT_OFF, FK_LIGHT_ALWAYS, FK_LIGHT_READY };  // READY: a password field is selected
@@ -57,6 +60,8 @@ typedef enum {
   FK_ERR_FLASH,
   FK_ERR_IN_USE,
   FK_ERR_BUSY,
+  FK_ERR_SAVE_FIRST,   // pairing needs a vault to belong to
+  FK_ERR_BLUETOOTH,    // the computer gave up or did not meet the requirements
 } fk_status_t;
 
 typedef struct __attribute__((packed)) {
@@ -108,7 +113,7 @@ typedef struct __attribute__((packed)) {
 
 _Static_assert(sizeof(fk_slot_t) <= 4096, "vault must fit one flash sector");
 
-// What ties the vault to this exact RP2040 and this exact sensor.
+// What ties the vault to this exact board and this exact sensor.
 #define FK_BIND_NOTEPAD 1  // random secret in the sensor notepad + serials
 #define FK_BIND_SERIAL  2  // serials only (sensor has no working notepad)
 typedef struct {
@@ -124,6 +129,25 @@ bool fk_slot_seal(fk_slot_t *s, const fk_vault_t *v, uint32_t seq, const fk_hw_t
 bool fk_slot_seal_as(uint8_t version, fk_slot_t *s, const fk_vault_t *v, uint32_t seq, const fk_hw_t *hw);
 bool fk_slot_open(const fk_slot_t *s, const fk_hw_t *hw, fk_vault_t *v);
 bool fk_slot_plausible(const fk_slot_t *s);
+
+// The one paired Bluetooth computer, sealed like the vault but separately,
+// because pairing happens outside of "Save to device".
+typedef struct __attribute__((packed)) {
+  uint8_t addr_type, addr[6];
+  uint8_t ltk[16];                // long-term key of the encrypted link
+  uint8_t has_irk, irk[16];       // recognises computers that change their address
+} fk_bond_t;
+typedef struct __attribute__((packed)) {
+  uint32_t magic;
+  uint8_t  bind_mode;
+  uint8_t  reserved[3];
+  uint8_t  dev_key[FK_KEY_LEN];
+  uint8_t  nonce[FK_NONCE_LEN];
+  uint8_t  tag[FK_TAG_LEN];
+  uint8_t  ct[sizeof(fk_bond_t)];
+} fk_bond_slot_t;
+bool fk_bond_seal(fk_bond_slot_t *s, const fk_bond_t *b, const fk_hw_t *hw);
+bool fk_bond_open(const fk_bond_slot_t *s, const fk_hw_t *hw, fk_bond_t *b);
 
 // Passphrase. `stretched` is PBKDF2 output computed by the config page.
 fk_status_t fk_pass_set(fk_vault_t *v, const uint8_t salt[16],

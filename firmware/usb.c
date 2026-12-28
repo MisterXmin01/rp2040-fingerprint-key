@@ -8,9 +8,7 @@
 // device per ID. The keyboard and the config interface never exist together.
 #include <string.h>
 
-#include "board.h"
 #include "disk_image.h"
-#include "pico/stdlib.h"
 #include "platform.h"
 #include "tusb.h"
 #include "wipe.h"
@@ -21,8 +19,6 @@
 #endif
 
 static usb_mode_t mode;
-
-usb_mode_t usb_mode(void) { return mode; }
 
 // --- descriptors ----------------------------------------------------------
 
@@ -44,20 +40,19 @@ static const uint8_t rd_hint[] = {
     0x06, 0x00, 0xFF, 0x09, 0x02, 0xA1, 0x01, 0x09, 0x03, 0x15, 0x00,
     0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x08, 0x91, 0x02, 0xC0};
 
-#define POWER_MA 150
 #define KBD_LEN  (TUD_CONFIG_DESC_LEN + TUD_HID_DESC_LEN)
 #define HINT_LEN (TUD_CONFIG_DESC_LEN + 2 * TUD_HID_DESC_LEN)
 #define CFG_LEN  (TUD_CONFIG_DESC_LEN + TUD_HID_INOUT_DESC_LEN + TUD_MSC_DESC_LEN)
 
 static const uint8_t cd_type[] = {
-    TUD_CONFIG_DESCRIPTOR(1, 1, 0, KBD_LEN, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, POWER_MA),
+    TUD_CONFIG_DESCRIPTOR(1, 1, 0, KBD_LEN, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, USB_POWER_MA),
     TUD_HID_DESCRIPTOR(0, 0, HID_ITF_PROTOCOL_KEYBOARD, sizeof rd_keyboard, 0x81, 8, 4)};
 static const uint8_t cd_hints[] = {
-    TUD_CONFIG_DESCRIPTOR(1, 2, 0, HINT_LEN, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, POWER_MA),
+    TUD_CONFIG_DESCRIPTOR(1, 2, 0, HINT_LEN, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, USB_POWER_MA),
     TUD_HID_DESCRIPTOR(0, 0, HID_ITF_PROTOCOL_KEYBOARD, sizeof rd_keyboard, 0x81, 8, 4),
     TUD_HID_DESCRIPTOR(1, 0, HID_ITF_PROTOCOL_NONE, sizeof rd_hint, 0x82, 8, 10)};
 static const uint8_t cd_config[] = {
-    TUD_CONFIG_DESCRIPTOR(1, 2, 0, CFG_LEN, 0, POWER_MA),
+    TUD_CONFIG_DESCRIPTOR(1, 2, 0, CFG_LEN, 0, USB_POWER_MA),
     TUD_HID_INOUT_DESCRIPTOR(0, 0, HID_ITF_PROTOCOL_NONE, sizeof rd_config, 0x01, 0x81, 64, 1),
     TUD_MSC_DESCRIPTOR(1, 0, 0x02, 0x82, 64)};
 
@@ -106,6 +101,7 @@ static void reset_buffers(void) {
 
 void usb_start(usb_mode_t m) {
   mode = m;
+  port_usb_power_up();
   tusb_init();
 }
 
@@ -126,7 +122,8 @@ uint16_t tud_hid_get_report_cb(uint8_t itf, uint8_t id, hid_report_type_t type,
   return 0;
 }
 
-uint8_t caps_lock_on;
+static bool caps_lock;
+bool usb_caps_lock(void) { return caps_lock; }
 
 void tud_hid_set_report_cb(uint8_t itf, uint8_t id, hid_report_type_t type,
                            uint8_t const *buf, uint16_t len) {
@@ -137,17 +134,30 @@ void tud_hid_set_report_cb(uint8_t itf, uint8_t id, hid_report_type_t type,
     memcpy(rx_q[rx_head], buf, 64);
     rx_head = next;
   } else if (itf == 0) {
-    if (len >= 1) caps_lock_on = (buf[0] & KEYBOARD_LED_CAPSLOCK) != 0;
+    if (len >= 1) caps_lock = (buf[0] & KEYBOARD_LED_CAPSLOCK) != 0;
   } else if (mode == USB_TYPE_APP) {
-    // 'F' 'K' 2 place field 0 0 0. Anything else is ignored.
-    static const uint8_t zero[3] = {0};
-    if (len == 8 && buf[0] == 'F' && buf[1] == 'K' && buf[2] == 2 &&
-        buf[3] <= FK_CONTEXTS && buf[4] <= FK_FIELD_TEXT && !memcmp(buf + 5, zero, 3)) {
-      hint_now = FK_HINT(buf[3], buf[4]);
+    int hint = fk_hint_parse(buf, len);
+    if (hint >= 0) {
+      hint_now = hint;
       hint_at = now_ms();
       hint_seen = true;
     }
   }
+}
+
+bool usb_connected(void) { return mode != USB_CONFIG && tud_mounted() && !tud_suspended(); }
+
+bool usb_send(uint8_t mod, uint8_t key) {
+  uint8_t keys[6] = {key};
+  uint32_t t0 = now_ms();
+  if (mode == USB_CONFIG) return false;
+  while (!tud_hid_n_ready(0)) {
+    if (!tud_mounted() || now_ms() - t0 > 500) return false;
+    pump();
+  }
+  if (!tud_hid_n_keyboard_report(0, 0, mod, keys)) return false;
+  pause_ms(10);
+  return true;
 }
 
 int usb_hint(void) {

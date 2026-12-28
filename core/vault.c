@@ -6,8 +6,10 @@
 #include "wipe.h"
 
 #define SLOT_AD_LEN offsetof(fk_slot_t, dev_key)
+#define VAULT_KEY   "fpk vault v1"
 
-static bool root_key(const fk_slot_t *s, const fk_hw_t *hw, uint8_t out[FK_KEY_LEN]) {
+static bool root_key(const uint8_t dev_key[FK_KEY_LEN], const fk_hw_t *hw, const char *purpose,
+                     uint8_t out[FK_KEY_LEN]) {
   uint8_t ikm[1 + 32 + 32 + 8];
   if (hw->bind_mode != FK_BIND_NOTEPAD && hw->bind_mode != FK_BIND_SERIAL) return false;
   ikm[0] = hw->bind_mode;
@@ -15,7 +17,7 @@ static bool root_key(const fk_slot_t *s, const fk_hw_t *hw, uint8_t out[FK_KEY_L
   else memset(ikm + 1, 0, 32);
   memcpy(ikm + 33, hw->sensor_serial, 32);
   memcpy(ikm + 65, hw->board_id, 8);
-  bool ok = fk_kdf(s->dev_key, FK_KEY_LEN, ikm, sizeof ikm, "fpk vault v1", out);
+  bool ok = fk_kdf(dev_key, FK_KEY_LEN, ikm, sizeof ikm, purpose, out);
   fk_wipe(ikm, sizeof ikm);
   return ok;
 }
@@ -57,7 +59,7 @@ bool fk_slot_seal_as(uint8_t version, fk_slot_t *s, const fk_vault_t *v, uint32_
   // A fresh device key per save means a (key, nonce) pair never repeats, and
   // erasing an old sector destroys the only key that could open it.
   bool ok = fk_random(s->dev_key, FK_KEY_LEN) && fk_random(s->nonce, FK_NONCE_LEN) &&
-            root_key(s, hw, key) &&
+            root_key(s->dev_key, hw, VAULT_KEY, key) &&
             fk_seal(key, s->nonce, (const uint8_t *)s, SLOT_AD_LEN,
                     (const uint8_t *)v, body_len(version), s->ct, s->tag);
   fk_wipe(key, sizeof key);
@@ -87,13 +89,43 @@ static bool sane(const fk_vault_t *v) {
 bool fk_slot_open(const fk_slot_t *s, const fk_hw_t *hw, fk_vault_t *v) {
   uint8_t key[FK_KEY_LEN];
   if (!fk_slot_plausible(s) || s->bind_mode != hw->bind_mode) return false;
-  bool ok = root_key(s, hw, key) &&
+  bool ok = root_key(s->dev_key, hw, VAULT_KEY, key) &&
             fk_open(key, s->nonce, (const uint8_t *)s, SLOT_AD_LEN, s->ct,
                     body_len(s->version), (uint8_t *)v, s->tag);
   fk_wipe(key, sizeof key);
   if (ok && s->version == 1) v->light = default_light;
   if (ok && !sane(v)) ok = false;
   if (!ok) fk_wipe(v, sizeof *v);
+  return ok;
+}
+
+// --- Bluetooth pairing ----------------------------------------------------
+
+#define BOND_MAGIC  0x314C4246u  // "FBL1"
+#define BOND_KEY    "fpk bluetooth v1"
+#define BOND_AD_LEN offsetof(fk_bond_slot_t, dev_key)
+
+bool fk_bond_seal(fk_bond_slot_t *s, const fk_bond_t *b, const fk_hw_t *hw) {
+  uint8_t key[FK_KEY_LEN];
+  memset(s, 0, sizeof *s);
+  s->magic = BOND_MAGIC;
+  s->bind_mode = hw->bind_mode;
+  bool ok = fk_random(s->dev_key, FK_KEY_LEN) && fk_random(s->nonce, FK_NONCE_LEN) &&
+            root_key(s->dev_key, hw, BOND_KEY, key) &&
+            fk_seal(key, s->nonce, (const uint8_t *)s, BOND_AD_LEN,
+                    (const uint8_t *)b, sizeof *b, s->ct, s->tag);
+  fk_wipe(key, sizeof key);
+  if (!ok) fk_wipe(s, sizeof *s);
+  return ok;
+}
+
+bool fk_bond_open(const fk_bond_slot_t *s, const fk_hw_t *hw, fk_bond_t *b) {
+  uint8_t key[FK_KEY_LEN];
+  bool ok = s->magic == BOND_MAGIC && s->bind_mode == hw->bind_mode &&
+            root_key(s->dev_key, hw, BOND_KEY, key) &&
+            fk_open(key, s->nonce, (const uint8_t *)s, BOND_AD_LEN, s->ct, sizeof *b, (uint8_t *)b, s->tag);
+  fk_wipe(key, sizeof key);
+  if (!ok) fk_wipe(b, sizeof *b);
   return ok;
 }
 
@@ -316,6 +348,13 @@ uint8_t fk_finger_count(const fk_vault_t *v) {
   uint8_t n = 0;
   for (int i = 0; i < FK_MAX_FINGERS; i++) n += v->fingers[i].used;
   return n;
+}
+
+int fk_hint_parse(const uint8_t *r, size_t len) {
+  static const uint8_t zero[3] = {0};
+  if (len != FK_HINT_LEN || r[0] != 'F' || r[1] != 'K' || r[2] != 2 || r[3] > FK_CONTEXTS ||
+      r[4] > FK_FIELD_TEXT || memcmp(r + 5, zero, 3)) return -1;
+  return FK_HINT(r[3], r[4]);
 }
 
 uint8_t fk_resolve(const fk_vault_t *v, uint8_t finger, int hint) {

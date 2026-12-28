@@ -1,21 +1,14 @@
 #include <string.h>
 
-#include "hardware/flash.h"
-#include "hardware/sync.h"
-#include "pico/stdlib.h"
 #include "platform.h"
 #include "wipe.h"
 
-// The last two sectors of flash. A firmware update does not touch them.
-#define SECTOR(i) (PICO_FLASH_SIZE_BYTES - (2u - (i)) * FLASH_SECTOR_SIZE)
-#define SLOT(i)   ((const fk_slot_t *)(XIP_BASE + SECTOR(i)))
+#define SLOT(i) ((const fk_slot_t *)flash_sector(i))
 
-static uint8_t page_buf[FLASH_SECTOR_SIZE] __attribute__((aligned(4)));
+static uint8_t page_buf[FLASH_SECTOR] __attribute__((aligned(4)));
 
 static void erase(int i) {
-  uint32_t irq = save_and_disable_interrupts();
-  flash_range_erase(SECTOR(i), FLASH_SECTOR_SIZE);
-  restore_interrupts(irq);
+  flash_erase(i);
   pump();
 }
 
@@ -52,9 +45,7 @@ bool store_save(const fk_hw_t *hw, const fk_vault_t *v) {
   bool ok = fk_slot_seal((fk_slot_t *)page_buf, v, seq, hw);
   if (ok) {
     erase(dst);
-    uint32_t irq = save_and_disable_interrupts();
-    flash_range_program(SECTOR(dst), page_buf, FLASH_SECTOR_SIZE);
-    restore_interrupts(irq);
+    flash_write(dst, page_buf);
     ok = fk_slot_open(SLOT(dst), hw, &check) && fk_equal(&check, v, sizeof check);
     // Only now drop the old copy. Its key goes with it, so deleted passwords
     // cannot be recovered from flash.
@@ -66,6 +57,31 @@ bool store_save(const fk_hw_t *hw, const fk_vault_t *v) {
 }
 
 void store_erase(void) {
-  erase(0);
-  erase(1);
+  erase(SECTOR_VAULT_A);
+  erase(SECTOR_VAULT_B);
+#if FK_BLUETOOTH
+  erase(SECTOR_BOND);
+#endif
 }
+
+#if FK_BLUETOOTH
+#define BOND ((const fk_bond_slot_t *)flash_sector(SECTOR_BOND))
+
+bool store_bond_load(const fk_hw_t *hw, fk_bond_t *b) { return fk_bond_open(BOND, hw, b); }
+
+// One copy only: if power fails right here, the computer has to be paired again.
+bool store_bond_save(const fk_hw_t *hw, const fk_bond_t *b) {
+  fk_bond_t check;
+  memset(page_buf, 0xFF, sizeof page_buf);
+  bool ok = fk_bond_seal((fk_bond_slot_t *)page_buf, b, hw);
+  if (ok) {
+    erase(SECTOR_BOND);
+    flash_write(SECTOR_BOND, page_buf);
+    ok = fk_bond_open(BOND, hw, &check) && fk_equal(&check, b, sizeof check);
+  }
+  fk_wipe(&check, sizeof check);
+  return ok;
+}
+
+void store_bond_erase(void) { erase(SECTOR_BOND); }
+#endif
